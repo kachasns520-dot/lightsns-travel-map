@@ -580,10 +580,11 @@ fn user_brief(uid: u64) -> Value {
             "user_id": uid,
             "nickname": as_str_of(&first["nickname"]),
             "avatar_url": as_str_of(&first["avatar_url"]),
+            "profile_path": as_str_of(&first["profile_path"]),
             "description": as_str_of(&first["description"]),
         });
     }
-    json!({ "user_id": uid, "nickname": format!("用户 {}", uid), "avatar_url": "", "description": "" })
+    json!({ "user_id": uid, "nickname": format!("用户 {}", uid), "avatar_url": "", "profile_path": "", "description": "" })
 }
 
 fn load_trips_for_user(uid: u64) -> Result<Value, String> {
@@ -643,6 +644,7 @@ fn load_trips_for_user(uid: u64) -> Result<Value, String> {
             "user_id": cid,
             "nickname": u.map(|x| as_str_of(&x["nickname"])).unwrap_or_default(),
             "avatar_url": u.map(|x| as_str_of(&x["avatar_url"])).unwrap_or_default(),
+            "profile_path": u.map(|x| as_str_of(&x["profile_path"])).unwrap_or_default(),
             "body": as_str_of(&c["body"]),
             "created_at": as_u64(&c["created_at"]),
         }));

@@ -485,7 +485,8 @@
     if (!photos.length) return '';
     var shown = photos.slice(0, 2);
     var rest = photos.length - shown.length;
-    return '<div class="lstm-photo-row">' + shown.map(function (p, i) {
+    var all = photos.map(function (p) { return { url: p.url, caption: p.caption || '' }; });
+    return '<div class="lstm-photo-row" data-photos="' + esc(JSON.stringify(all)) + '">' + shown.map(function (p, i) {
       var more = (i === shown.length - 1 && rest > 0) ? '<span class="lstm-photo-more">+' + rest + '</span>' : '';
       return '<button type="button" class="lstm-photo-thumb" data-action="view-photo" data-url="' + esc(p.url) + '" data-caption="' + esc(p.caption || '') + '">' +
         '<img src="' + esc(p.thumb_url || p.url) + '" alt="" loading="lazy">' + more + '</button>';
@@ -508,10 +509,16 @@
     var comments = spot.comments || [];
     var list = comments.map(function (c) {
       var canDel = opts.isLogin && (opts.myId === c.user_id || opts.myId === opts.ownerId);
+      var avatar = '<img class="lstm-comment-avatar" src="' + esc(c.avatar_url) + '" alt="">';
+      var name = '<strong>' + esc(c.nickname || '用户') + '</strong>';
+      if (c.profile_path) {
+        avatar = profileAnchor(c.profile_path, avatar, 'lstm-comment-avatar-link');
+        name = profileAnchor(c.profile_path, name, 'lstm-comment-name-link');
+      }
       return '<div class="lstm-comment" data-comment-id="' + c.id + '">' +
-        '<img class="lstm-comment-avatar" src="' + esc(c.avatar_url) + '" alt="">' +
+        avatar +
         '<div class="lstm-comment-main">' +
-        '<div class="lstm-comment-head"><strong>' + esc(c.nickname || '用户') + '</strong><span>' + esc(fmtTime(c.created_at)) + '</span>' +
+        '<div class="lstm-comment-head">' + name + '<span>' + esc(fmtTime(c.created_at)) + '</span>' +
         (canDel ? '<button type="button" class="lstm-comment-del" data-action="delete-comment" data-id="' + c.id + '">删除</button>' : '') +
         '</div><div class="lstm-comment-body">' + esc(c.body) + '</div></div></div>';
     }).join('');
@@ -604,6 +611,28 @@
 
   function brandHtml() {
     return '<a class="lstm-brand" href="' + esc(fullPath('/')) + '" data-nav="/">旅行地图 · LightSNS</a>';
+  }
+
+  function legendFloatHtml(modes, right) {
+    if (!modes || !modes.length) return '';
+    return '<div class="lstm-legend-float lstm-card' + (right ? ' is-right' : '') + '"><span class="lstm-legend-title">图例</span>' + modes.map(function (name) {
+      var m = modeOf(name);
+      return '<span class="lstm-legend-item"><i class="lstm-dot" style="background:' + m.color + '"></i>' + esc(m.label) + '</span>';
+    }).join('') + '</div>';
+  }
+
+  function goBack(env, fallback) {
+    var path = fallback || '/travel';
+    if (!env.mobile && window.history && window.history.state && window.history.state.lstm) {
+      window.history.back();
+      return;
+    }
+    navigate(env, path);
+  }
+
+  function profileAnchor(profilePath, inner, cls) {
+    if (!profilePath) return inner;
+    return '<a class="' + (cls || 'lstm-author') + '" href="' + esc(fullPath(profilePath)) + '" data-nav="' + esc(profilePath) + '">' + inner + '</a>';
   }
 
   function getPwToken(uid) {
@@ -739,10 +768,15 @@
 
       var headerHtml;
       if (about) {
+        var aboutAvatar = '<img class="lstm-avatar-lg" src="' + esc(user.avatar_url || '') + '" alt="">';
+        var aboutName = esc(user.nickname || '旅行者');
+        if (user.profile_path) {
+          aboutAvatar = profileAnchor(user.profile_path, aboutAvatar, 'lstm-about-avatar-link');
+          aboutName = profileAnchor(user.profile_path, aboutName, 'lstm-about-name-link');
+        }
         headerHtml = '<div class="lstm-card lstm-profile-about">' +
-          '<div class="lstm-profile-about-head">' +
-          '<img class="lstm-avatar-lg" src="' + esc(user.avatar_url || '') + '" alt="">' +
-          '<div><h1>' + esc(user.nickname || '旅行者') + '</h1>' +
+          '<div class="lstm-profile-about-head">' + aboutAvatar +
+          '<div><h1>' + aboutName + '</h1>' +
           '<div class="lstm-profile-sub">' + trips.length + ' 条行程 · ' + totalSpots + ' 个点位</div></div>' +
           '</div>' +
           '<p class="lstm-bio lstm-bio-full">' + bio + '</p>' +
@@ -751,6 +785,7 @@
           (data.is_self
             ? '<a class="lstm-btn lstm-btn-primary" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理我的旅行地图</a>'
             : (!data.is_login ? '<button type="button" class="lstm-btn" data-action="login">我也要建旅行地图</button>' : '')) +
+          (user.profile_path ? '<a class="lstm-btn" href="' + esc(fullPath(user.profile_path)) + '" data-nav="' + esc(user.profile_path) + '">查看用户资料</a>' : '') +
           '<a class="lstm-btn" href="' + esc(fullPath('/travel/u/' + uid)) + '" data-nav="/travel/u/' + uid + '">查看地图</a>' +
           '</div></div>';
       } else {
@@ -763,7 +798,7 @@
           '</span></a>';
       }
 
-      var html = headerHtml +
+      var html = headerHtml + (about ? '' : legendFloatHtml(allModes)) +
         '<aside class="lstm-card lstm-sidebar">' +
         '<div class="lstm-sidebar-head"><span class="lstm-caps">' + trips.length + ' 条行程</span>' +
         '<span class="lstm-sidebar-actions">' +
@@ -889,13 +924,19 @@
       var trips = data.trips || [];
       var user = data.user || {};
       var statsById = {};
-      trips.forEach(function (t) { statsById[t.id] = tripStats(t); });
+      var allModes = [];
+      trips.forEach(function (t) {
+        statsById[t.id] = tripStats(t);
+        tripModes(t).forEach(function (m) { if (allModes.indexOf(m) < 0) allModes.push(m); });
+      });
+      var backFallback = '/travel/u/' + user.user_id;
       var html = '<div class="lstm-card lstm-head-card lstm-trip-card">' +
-        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/u/' + user.user_id)) + '" data-nav="/travel/u/' + user.user_id + '" title="返回旅行地图">‹</a>' +
-        '<img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt="">' +
+        '<a class="lstm-head-back" href="' + esc(fullPath(backFallback)) + '" data-action="go-back" data-fallback="' + backFallback + '" title="返回">‹</a>' +
+        '<a class="lstm-head-avatar-link" href="' + esc(fullPath(backFallback)) + '" data-action="go-back" data-fallback="' + backFallback + '" title="后退"><img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt=""></a>' +
         '<span class="lstm-head-text"><span class="lstm-head-title">' + esc(group.name) + '</span>' +
-        '<span class="lstm-head-sub">' + trips.length + ' 条行程</span></span>' +
+        '<span class="lstm-head-sub">' + trips.length + ' 条行程' + (user.profile_path ? ' · ' + profileAnchor(user.profile_path, esc(user.nickname || ''), 'lstm-author-inline') : '') + '</span></span>' +
         '</div>' +
+        legendFloatHtml(allModes) +
         '<aside class="lstm-card lstm-sidebar">' +
         '<div class="lstm-sidebar-head"><span class="lstm-caps">' + trips.length + ' 条行程</span>' +
         (trips.length > 1 ? '<button type="button" class="lstm-sort" data-action="sort-trips">最新</button>' : '') + '</div>' +
@@ -1045,18 +1086,20 @@
       if (stats.days > 0) metaBits.push(stats.days + ' 天');
       if (stats.km > 0) metaBits.push(fmtKm(stats.km));
 
+      var backFallback = '/travel/u/' + user.user_id;
       var html = '<div class="lstm-card lstm-head-card lstm-trip-card">' +
-        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/u/' + user.user_id)) + '" data-nav="/travel/u/' + user.user_id + '" title="返回旅行地图">‹</a>' +
-        '<img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt="">' +
+        '<a class="lstm-head-back" href="' + esc(fullPath(backFallback)) + '" data-action="go-back" data-fallback="' + backFallback + '" title="返回">‹</a>' +
+        '<a class="lstm-head-avatar-link" href="' + esc(fullPath(backFallback)) + '" data-action="go-back" data-fallback="' + backFallback + '" title="后退"><img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt=""></a>' +
         '<span class="lstm-head-text">' +
         '<span class="lstm-head-title">' + esc(trip.title) + '</span>' +
-        '<span class="lstm-head-sub">' + metaBits.join(' • ') + '</span>' +
+        '<span class="lstm-head-sub">' + (user.profile_path ? profileAnchor(user.profile_path, esc(user.nickname || ''), 'lstm-author-inline') + ' · ' : '') + metaBits.join(' • ') + '</span>' +
         (trip.summary ? '<span class="lstm-head-desc">' + esc(trip.summary) + '</span>' : '') +
         '</span>' +
         '<span class="lstm-trip-nav">' +
         '<button type="button" class="lstm-nav-btn" data-action="prev-trip"' + (prevTrip ? '' : ' disabled') + ' title="上一个行程">‹</button>' +
         '<button type="button" class="lstm-nav-btn" data-action="next-trip"' + (nextTrip ? '' : ' disabled') + ' title="下一个行程">›</button>' +
         '</span></div>' +
+        legendFloatHtml(tripModes(trip)) +
         '<aside class="lstm-card lstm-sidebar">' +
         '<div class="lstm-sidebar-head"><span class="lstm-caps">' + spots.length + ' 个点位</span>' +
         '<span class="lstm-sidebar-actions">' +
@@ -1242,10 +1285,11 @@
           }).join('') + '</div></div>';
       }
 
-      var html = '<aside class="lstm-card lstm-spot-panel">' +
+      var html = legendFloatHtml(tripModes(trip), true) +
+        '<aside class="lstm-card lstm-spot-panel">' +
         '<div class="lstm-spot-panel-top">' +
-        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-nav="/travel/trip/' + trip.id + '" title="返回行程">‹</a>' +
-        '<span class="lstm-spot-panel-crumb">' + esc(trip.title || '') + '</span>' +
+        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-action="go-back" data-fallback="/travel/trip/' + trip.id + '" title="返回行程">‹</a>' +
+        '<span class="lstm-spot-panel-crumb">' + esc(trip.title || '') + (user.profile_path ? ' · ' + profileAnchor(user.profile_path, esc(user.nickname || ''), 'lstm-author-inline') : '') + '</span>' +
         '<span class="lstm-trip-nav">' +
         '<button type="button" class="lstm-nav-btn" data-action="prev-spot"' + (state.prev ? '' : ' disabled') + ' title="上一个点位">‹</button>' +
         '<button type="button" class="lstm-nav-btn" data-action="next-spot"' + (state.next ? '' : ' disabled') + ' title="下一个点位">›</button>' +
@@ -1275,7 +1319,7 @@
         launcher.whenMap(function () {
           launcher.clearMap();
           drawTrips(map, [trip], {});
-          try { map.jumpTo({ center: [Number(spot.lng), Number(spot.lat)], zoom: 5.5 }); } catch (e) {}
+          try { map.flyTo({ center: [Number(spot.lng), Number(spot.lat)], zoom: 6, duration: 1400, essential: true }); } catch (e) {}
           launcher.openSpotPopup(spot);
         });
       }
@@ -2056,6 +2100,18 @@
           if (event.target.closest('.is-next')) { stepLightbox(1); return; }
           closeLightbox();
         });
+        var touchX = null;
+        lightboxEl.addEventListener('touchstart', function (ev) {
+          if (ev.touches && ev.touches.length) touchX = ev.touches[0].clientX;
+        }, { passive: true });
+        lightboxEl.addEventListener('touchend', function (ev) {
+          if (touchX == null) return;
+          var t = ev.changedTouches && ev.changedTouches[0];
+          if (!t) return;
+          var dx = t.clientX - touchX;
+          touchX = null;
+          if (Math.abs(dx) > 40) stepLightbox(dx < 0 ? 1 : -1);
+        });
       }
       showLightboxItem();
       lightboxEl.classList.add('is-open');
@@ -2070,23 +2126,25 @@
     }
 
     function onClick(event) {
-      var nav = event.target.closest('[data-nav]');
-      if (nav) {
-        event.preventDefault();
-        navigate(env, nav.getAttribute('data-nav'));
-        return;
-      }
       var el = event.target.closest('[data-action]');
       if (el) {
         var act = el.getAttribute('data-action');
         if (act === 'login') { goLogin(env); return; }
+        if (act === 'go-back') { event.preventDefault(); goBack(env, el.getAttribute('data-fallback')); return; }
         if (act === 'view-photo') {
-          var holder = el.closest('.lstm-photo-row, .lstm-photo-edit-row');
+          event.preventDefault();
           var items = [];
-          if (holder) {
-            Array.prototype.forEach.call(holder.querySelectorAll('[data-action="view-photo"]'), function (b) {
-              items.push({ url: b.getAttribute('data-url'), caption: b.getAttribute('data-caption') || '' });
-            });
+          var gallery = el.closest('[data-photos]');
+          if (gallery) {
+            try { items = JSON.parse(gallery.getAttribute('data-photos') || '[]') || []; } catch (err) { items = []; }
+          }
+          if (!items.length) {
+            var holder = el.closest('.lstm-photo-row, .lstm-photo-edit-row');
+            if (holder) {
+              Array.prototype.forEach.call(holder.querySelectorAll('[data-action="view-photo"]'), function (b) {
+                items.push({ url: b.getAttribute('data-url'), caption: b.getAttribute('data-caption') || '' });
+              });
+            }
           }
           var idx = 0;
           var clickedUrl = el.getAttribute('data-url');
@@ -2095,6 +2153,12 @@
           openLightbox(items, idx);
           return;
         }
+      }
+      var nav = event.target.closest('[data-nav]');
+      if (nav) {
+        event.preventDefault();
+        navigate(env, nav.getAttribute('data-nav'));
+        return;
       }
       if (handler.click) handler.click(event, el);
     }
