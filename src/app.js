@@ -464,8 +464,10 @@
     var sw = [Math.min.apply(null, lngs), Math.min.apply(null, lats)];
     var ne = [Math.max.apply(null, lngs), Math.max.apply(null, lats)];
     var pad;
-    if (env.mobile) {
-      pad = 30;
+    var narrow = env.mobile || isNarrow();
+    if (narrow) {
+      var bottom = Math.round((window.innerHeight || 800) * (kind === 'spot' ? 0.56 : 0.42)) + 28;
+      pad = { top: 88, bottom: bottom, left: 20, right: 20 };
     } else if (kind === 'manage') {
       pad = { top: 70, bottom: 70, left: 330, right: 430 };
     } else if (kind === 'spot') {
@@ -712,9 +714,79 @@
     if (inp) inp.focus();
   }
 
+  function isNarrow() {
+    return typeof window !== 'undefined' && window.innerWidth <= 900;
+  }
+
+  function tripCover(trip) {
+    var spots = trip.spots || [];
+    for (var i = 0; i < spots.length; i++) {
+      var ph = (spots[i].photos || [])[0];
+      if (ph) return ph.thumb_url || ph.url;
+    }
+    return '';
+  }
+
+  function tripShortRange(start, end) {
+    var a = String(start || '');
+    var b = String(end || '');
+    if (!a && !b) return '';
+    var shortA = a.replace(/^\d{4}-/, '').replace('-', '/');
+    var shortB = b.replace(/^\d{4}-/, '').replace('-', '/');
+    if (a && b && a.slice(0, 4) === b.slice(0, 4)) {
+      return a.slice(0, 4) + '年' + shortA + (shortA === shortB ? '' : '–' + shortB);
+    }
+    return (a || '') + (b ? ' – ' + b : '');
+  }
+
+  function plazaCardHtml(trip) {
+    var u = trip.user || {};
+    var spots = trip.spots || [];
+    var stats = tripStats(trip);
+    var cover = tripCover(trip);
+    var tripLink = '/travel/trip/' + trip.id;
+    var userLink = '/travel/u/' + (u.user_id || trip.user_id || 0);
+    var countries = [];
+    var seen = {};
+    spots.forEach(function (s) {
+      var key = s.country_code || s.country || '';
+      if (!key || seen[key]) return;
+      seen[key] = true;
+      countries.push((flagEmoji(s.country_code) + ' ' + (s.country || '')).trim());
+    });
+    var modes = tripModes(trip);
+    var meta = [];
+    var range = tripShortRange(trip.start_date, trip.end_date);
+    if (range) meta.push(esc(range));
+    if (stats.days > 0) meta.push(stats.days + ' 天');
+    meta.push(spots.length + ' 个点位');
+    if (stats.km > 0) meta.push(esc(fmtKm(stats.km)));
+    var spotChips = spots.slice(0, 6).map(function (s) {
+      var m = modeOf(s.mode);
+      return '<span class="lstm-plaza-spot"><i class="lstm-dot" style="background:' + m.color + '"></i>' + esc(s.name) + '</span>';
+    }).join('');
+    if (spots.length > 6) spotChips += '<span class="lstm-plaza-spot is-more">+' + (spots.length - 6) + '</span>';
+    return '<article class="lstm-plaza-card">' +
+      '<a class="lstm-plaza-cover" href="' + esc(fullPath(tripLink)) + '" data-nav="' + tripLink + '">' +
+      (cover ? '<img src="' + esc(cover) + '" alt="" loading="lazy">' : '<span class="lstm-plaza-cover-empty">🧭</span>') +
+      (countries.length ? '<span class="lstm-plaza-country">' + esc(countries.slice(0, 3).join(' ')) + (countries.length > 3 ? ' +' + (countries.length - 3) : '') + '</span>' : '') +
+      '</a>' +
+      '<div class="lstm-plaza-body">' +
+      '<a class="lstm-plaza-author" href="' + esc(fullPath(userLink)) + '" data-nav="' + userLink + '">' +
+      '<img src="' + esc(u.avatar_url || '') + '" alt=""><span>' + esc(u.nickname || '旅行者') + '</span></a>' +
+      '<a class="lstm-plaza-title" href="' + esc(fullPath(tripLink)) + '" data-nav="' + tripLink + '">' + esc(trip.title) + '</a>' +
+      '<div class="lstm-plaza-meta">' + meta.join('<span class="lstm-plaza-sep">·</span>') + '</div>' +
+      (modes.length ? '<div class="lstm-plaza-modes">' + modes.map(function (name) { var m = modeOf(name); return '<span class="lstm-plaza-mode"><i class="lstm-dot" style="background:' + m.color + '"></i>' + esc(m.label) + '</span>'; }).join('') + '</div>' : '') +
+      (trip.summary ? '<p class="lstm-plaza-sum">' + esc(trip.summary) + '</p>' : '') +
+      (spotChips ? '<div class="lstm-plaza-spots">' + spotChips + '</div>' : '') +
+      '<a class="lstm-plaza-more" href="' + esc(fullPath(tripLink)) + '" data-nav="' + tripLink + '">查看行程 →</a>' +
+      '</div></article>';
+  }
+
   function renderHome(env, root, launcher) {
     return api(env, 'directory', {}).then(function (data) {
       var users = data.users || [];
+      var feed = data.feed || [];
       var actions = '<div class="lstm-actions">';
       if (data.is_login) {
         actions += '<a class="lstm-btn lstm-btn-primary" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理我的旅行地图</a>';
@@ -724,22 +796,27 @@
       }
       actions += '</div>';
       var html = '<div class="lstm-doc-wrap">' +
-        '<div class="lstm-doc-hero"><div><h1>旅行地图</h1><p>把每次行程画在地图上：路线、途经点与照片，记录你的旅行足迹。</p></div>' + actions + '</div>';
-      if (!users.length) {
-        html += '<div class="lstm-empty">还没有人创建旅行地图</div>';
+        '<div class="lstm-doc-hero"><div><h1>旅行广场</h1><p>看看大家最近走过的路线、点位和照片，点开就能看完整旅行地图。</p></div>' + actions + '</div>';
+      if (feed.length) {
+        html += '<section class="lstm-plaza-section"><div class="lstm-plaza-head"><h2>最新行程</h2><span>' + feed.length + ' 条更新</span></div>' +
+          '<div class="lstm-plaza-list">' + feed.map(plazaCardHtml).join('') + '</div></section>';
       } else {
-        html += '<div class="lstm-user-grid">' + users.map(function (u) {
-          var link = '/travel/u/' + u.user_id;
-          return '<a class="lstm-user-card" href="' + esc(fullPath(link)) + '" data-nav="' + link + '">' +
-            '<img class="lstm-avatar" src="' + esc(u.avatar_url) + '" alt="">' +
-            '<span class="lstm-user-info"><span class="lstm-user-name">' + esc(u.nickname) + ' 的旅行地图</span>' +
-            '<span class="lstm-user-meta">' + u.trip_count + ' 条行程 · ' + u.spot_count + ' 个点位</span></span>' +
-            '<span class="lstm-arrow">→</span></a>';
-        }).join('') + '</div>';
+        html += '<div class="lstm-empty">还没有人发布行程</div>';
+      }
+      if (users.length) {
+        html += '<section class="lstm-plaza-section"><div class="lstm-plaza-head"><h2>旅行者地图</h2><span>' + users.length + ' 位旅行者</span></div>' +
+          '<div class="lstm-user-grid">' + users.map(function (u) {
+            var link = '/travel/u/' + u.user_id;
+            return '<a class="lstm-user-card" href="' + esc(fullPath(link)) + '" data-nav="' + link + '">' +
+              '<img class="lstm-avatar" src="' + esc(u.avatar_url) + '" alt="">' +
+              '<span class="lstm-user-info"><span class="lstm-user-name">' + esc(u.nickname) + ' 的旅行地图</span>' +
+              '<span class="lstm-user-meta">' + u.trip_count + ' 条行程 · ' + u.spot_count + ' 个点位</span></span>' +
+              '<span class="lstm-arrow">→</span></a>';
+          }).join('') + '</div></section>';
       }
       html += '</div>';
       launcher.doc.innerHTML = html;
-      launcher.setTitle('旅行地图 - ' + launcher.siteName());
+      launcher.setTitle('旅行广场 - ' + launcher.siteName());
     });
   }
 
@@ -802,6 +879,7 @@
         '<aside class="lstm-card lstm-sidebar">' +
         '<div class="lstm-sidebar-head"><span class="lstm-caps">' + trips.length + ' 条行程</span>' +
         '<span class="lstm-sidebar-actions">' +
+        '<a class="lstm-sort" href="' + esc(fullPath('/travel')) + '" data-nav="/travel">广场</a>' +
         (data.is_self ? '<a class="lstm-sort" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理</a>' : '') +
         (trips.length > 1 ? '<button type="button" class="lstm-sort" data-action="sort-trips">最新</button>' : '') +
         '</span></div>' +
@@ -1319,8 +1397,12 @@
         launcher.whenMap(function () {
           launcher.clearMap();
           drawTrips(map, [trip], {});
-          try { map.flyTo({ center: [Number(spot.lng), Number(spot.lat)], zoom: 6, duration: 1400, essential: true }); } catch (e) {}
-          launcher.openSpotPopup(spot);
+          try {
+            var flyOpts = { center: [Number(spot.lng), Number(spot.lat)], zoom: 6, duration: 1400, essential: true };
+            if (isNarrow()) flyOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.56), left: 20, right: 20 };
+            map.flyTo(flyOpts);
+          } catch (e) {}
+          if (!isNarrow()) launcher.openSpotPopup(spot);
         });
       }
 
@@ -1918,7 +2000,8 @@
     var siteName = 'LightSNS';
 
     root.classList.add('lstm-root');
-    if (env.mobile) root.classList.add('lstm--mobile');
+    var narrowNow = function () { return env.mobile || isNarrow(); };
+    if (narrowNow()) root.classList.add('lstm--mobile');
     if (!env.mobile) loadCss(env.asset + 'module.css');
     root.innerHTML = '<div data-doc></div>' +
       '<div class="lstm-stage" data-stage>' +
@@ -1929,6 +2012,95 @@
     var docEl = root.querySelector('[data-doc]');
     var overlaysEl = root.querySelector('[data-overlays]');
     var mapEl = root.querySelector('[data-lstm-map]');
+    var sheetObserver = null;
+
+    function bindSheet(sheet, handle) {
+      var startY = 0, startH = 0, dy = 0, dragging = false;
+      var order = ['peek', 'default', 'expanded'];
+      function currentState() {
+        if (sheet.classList.contains('is-peek')) return 'peek';
+        if (sheet.classList.contains('is-expanded')) return 'expanded';
+        return 'default';
+      }
+      function snap(state) {
+        sheet.classList.remove('is-peek', 'is-expanded');
+        if (state === 'peek') sheet.classList.add('is-peek');
+        if (state === 'expanded') sheet.classList.add('is-expanded');
+        sheet.style.height = '';
+        sheet.style.transform = '';
+      }
+      function step(dir) {
+        var i = order.indexOf(currentState());
+        var next = order[Math.max(0, Math.min(order.length - 1, i + dir))];
+        snap(next);
+      }
+      handle.addEventListener('click', function () {
+        if (handle.__moved) { handle.__moved = false; return; }
+        step(currentState() === 'expanded' ? -1 : 1);
+      });
+      handle.addEventListener('pointerdown', function (e) {
+        dragging = true;
+        dy = 0;
+        startY = e.clientY;
+        startH = sheet.getBoundingClientRect().height;
+        handle.__moved = false;
+        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+        sheet.classList.add('is-dragging');
+        e.preventDefault();
+      });
+      handle.addEventListener('pointermove', function (e) {
+        if (!dragging) return;
+        dy = e.clientY - startY;
+        if (Math.abs(dy) > 6) handle.__moved = true;
+        var h = Math.max(76, Math.min((window.innerHeight || 800) * 0.92, startH - dy));
+        sheet.style.height = h + 'px';
+        sheet.style.transform = 'translateY(0)';
+      });
+      function endDrag() {
+        if (!dragging) return;
+        dragging = false;
+        sheet.classList.remove('is-dragging');
+        sheet.style.height = '';
+        sheet.style.transform = '';
+        if (dy < -40) step(1);
+        else if (dy > 40) step(-1);
+      }
+      handle.addEventListener('pointerup', endDrag);
+      handle.addEventListener('pointercancel', endDrag);
+    }
+
+    function decorateSheets() {
+      if (!overlaysEl) return;
+      var sheets = overlaysEl.querySelectorAll('.lstm-sidebar, .lstm-spot-panel, .lstm-profile-about');
+      Array.prototype.forEach.call(sheets, function (sheet) {
+        sheet.classList.add('lstm-sheet');
+        var handle = sheet.querySelector(':scope > .lstm-sheet-handle');
+        if (!handle) {
+          handle = document.createElement('div');
+          handle.className = 'lstm-sheet-handle';
+          handle.innerHTML = '<span></span>';
+          sheet.insertBefore(handle, sheet.firstChild);
+          bindSheet(sheet, handle);
+        }
+        if (!sheet.getAttribute('data-sheet-ready')) {
+          sheet.setAttribute('data-sheet-ready', '1');
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () { sheet.classList.add('is-up'); });
+          });
+        }
+      });
+    }
+
+    if (window.MutationObserver && overlaysEl) {
+      sheetObserver = new MutationObserver(function () { decorateSheets(); });
+      sheetObserver.observe(overlaysEl, { childList: true });
+    }
+    function onResize() {
+      root.classList.toggle('lstm--mobile', narrowNow());
+      decorateSheets();
+      if (map) { try { map.resize(); } catch (e) {} }
+    }
+    window.addEventListener('resize', onResize);
 
     function ensureMap() {
       if (map) return map;
@@ -2207,6 +2379,7 @@
       root.classList.toggle('lstm-doc', isDoc);
       root.classList.toggle('lstm-full', !isDoc);
       root.classList.toggle('lstm-wide-panel', routeInfo.name === 'spot');
+      root.classList.toggle('lstm--mng', routeInfo.name === 'manage');
       if (!env.mobile) document.body.classList.toggle('lstm-immersive', !isDoc);
       docEl.innerHTML = '';
       if (isDoc) {
@@ -2252,6 +2425,8 @@
       leave: function () {
         disposed = true;
         if (!env.mobile) document.body.classList.remove('lstm-immersive');
+        window.removeEventListener('resize', onResize);
+        if (sheetObserver) { try { sheetObserver.disconnect(); } catch (e) {} }
         root.removeEventListener('click', onClick);
         root.removeEventListener('change', onChange);
         root.removeEventListener('input', onInput);

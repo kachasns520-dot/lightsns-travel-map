@@ -847,12 +847,50 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                     "user_id": uid,
                     "nickname": as_str_of(&u["nickname"]),
                     "avatar_url": as_str_of(&u["avatar_url"]),
+                    "profile_path": as_str_of(&u["profile_path"]),
                     "trip_count": trip_counts.get(&uid).cloned().unwrap_or(0),
                     "spot_count": spot_counts.get(&uid).cloned().unwrap_or(0),
                 }));
             }
+            let feed_rows = query(
+                &format!(
+                    "SELECT t.id, t.user_id, t.updated_at FROM {}travel_trip t LEFT JOIN {}travel_setting s ON s.user_id = t.user_id WHERE s.user_id IS NULL ORDER BY t.updated_at DESC, t.id DESC LIMIT 12",
+                    p, p
+                ),
+                json!([]),
+            )
+            .unwrap_or(json!([]));
+            let mut loaded_trips: HashMap<u64, Vec<Value>> = HashMap::new();
+            let mut feed: Vec<Value> = Vec::new();
+            for fr in feed_rows.as_array().cloned().unwrap_or_default() {
+                let uid = as_u64(&fr["user_id"]);
+                let tid = as_u64(&fr["id"]);
+                if uid == 0 {
+                    continue;
+                }
+                if !loaded_trips.contains_key(&uid) {
+                    let list = load_trips_for_user(uid)
+                        .ok()
+                        .and_then(|v| v.as_array().cloned())
+                        .unwrap_or_default();
+                    loaded_trips.insert(uid, list);
+                }
+                let trip = loaded_trips
+                    .get(&uid)
+                    .and_then(|list| list.iter().find(|t| as_u64(&t["id"]) == tid))
+                    .cloned();
+                let uinfo = users.iter().find(|u| as_u64(&u["user_id"]) == uid).cloned();
+                if let (Some(mut t), Some(u)) = (trip, uinfo) {
+                    if let Some(o) = t.as_object_mut() {
+                        o.insert("updated_at".to_string(), json!(as_u64(&fr["updated_at"])));
+                        o.insert("user".to_string(), u);
+                    }
+                    feed.push(t);
+                }
+            }
             Ok(json!({
                 "users": users,
+                "feed": feed,
                 "is_login": caller > 0,
                 "my_user_id": caller
             }))
