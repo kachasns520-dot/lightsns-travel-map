@@ -536,7 +536,7 @@
     var comments = spot.comments || [];
     var open = !!(opts.openComments && opts.openComments[spot.id]);
     return '<div class="lstm-spot-item" data-spot-card="' + spot.id + '">' +
-      '<div class="lstm-tl-rail"><span class="lstm-tl-dot" style="background:' + mode.color + '"></span></div>' +
+      '<div class="lstm-tl-rail" style="--tl-color:' + mode.color + ';--tl-soft:' + mode.color + '33"><span class="lstm-tl-dot" style="background:' + mode.color + '"></span></div>' +
       '<div class="lstm-tl-body">' +
       '<a class="lstm-spot-link" href="' + esc(fullPath('/travel/spot/' + spot.id)) + '" data-nav="/travel/spot/' + spot.id + '">' +
       '<div class="lstm-spot-row">' +
@@ -1764,9 +1764,7 @@
         if (state.activeTripId && trip) {
           html += '<section class="lstm-panel-section">' +
             '<h2 data-spot-form-title>' + (state.editingSpotId ? '编辑点位' : '添加点位') + '</h2>' +
-            '<div class="lstm-geo-row"><input type="text" data-geo-input placeholder="搜索地点，如：北京"><button type="button" class="lstm-btn lstm-btn-sm" data-action="geo-search">搜索</button></div>' +
-            '<div class="lstm-geo-results" data-geo-results></div>' +
-            '<p class="lstm-hint">也可以直接在地图上点一下，会自动识别地名</p>' +
+            '<p class="lstm-hint">在上方地图搜索框搜地点，或直接点地图选位置，会自动填入名称和日期</p>' +
             '<label class="lstm-field">点位名称<input type="text" name="spot_name" maxlength="80" placeholder="如：墨尔本"></label>' +
             '<div class="lstm-field-row"><label class="lstm-field">到达日期<input type="date" name="spot_date"></label>' +
             '<label class="lstm-field">交通方式<select name="spot_mode">' + modeOptions('cycling') + '</select></label></div>' +
@@ -1787,6 +1785,7 @@
         html += '</aside>' + brandHtml();
         launcher.overlays.innerHTML = html;
         launcher.setTitle('管理我的旅行地图 - ' + launcher.siteName());
+        ensureMapSearch();
 
         var editMap = launcher.getMap();
         if (editMap) {
@@ -1798,9 +1797,35 @@
               if (bounds.length) fitBoundsWithChrome(env, editMap, bounds, 'manage', 8);
               if (state.pending) setPendingMarker();
               updateCoordText();
+              ensureMapSearch();
               if (state.editingSpotId) fillSpotForm(trip);
             }
           });
+        }
+      }
+
+      function ensureMapSearch() {
+        var mapEl = root.querySelector('[data-lstm-map]');
+        if (!mapEl) return;
+        var old = mapEl.querySelector('.lstm-map-search');
+        if (old) old.remove();
+        if (!state.activeTripId || !activeTrip()) return;
+        var ms = document.createElement('div');
+        ms.className = 'lstm-map-search';
+        ms.innerHTML = '<div class="lstm-map-search-box"><input type="text" data-geo-input placeholder="搜索地点，如：北京" autocomplete="off"><button type="button" class="lstm-btn lstm-btn-primary lstm-btn-sm" data-action="geo-search">搜索</button></div>' +
+          '<div class="lstm-geo-results" data-geo-results></div>';
+        mapEl.appendChild(ms);
+      }
+
+      function focusSpotForm(focusName) {
+        var titleEl = root.querySelector('[data-spot-form-title]');
+        var sec = titleEl ? titleEl.closest('.lstm-panel-section') : null;
+        if (sec && sec.scrollIntoView) {
+          try { sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+        }
+        if (focusName) {
+          var input = root.querySelector('[name="spot_name"]');
+          if (input) setTimeout(function () { try { input.focus(); } catch (e) {} }, 260);
         }
       }
 
@@ -1824,6 +1849,7 @@
         updateCoordText();
         var title = root.querySelector('[data-spot-form-title]');
         if (title) title.textContent = '编辑点位';
+        focusSpotForm(false);
       }
 
       function formValue(name) {
@@ -1873,6 +1899,10 @@
           try { state.map.flyTo({ center: [r.lng, r.lat], zoom: 11 }); } catch (e) {}
           setPendingMarker();
         }
+        var dateInput = root.querySelector('[name="spot_date"]');
+        var curTrip = activeTrip();
+        if (dateInput && !dateInput.value && curTrip && curTrip.start_date) dateInput.value = curTrip.start_date;
+        focusSpotForm(true);
       }
 
       function saveTrip() {
@@ -2124,6 +2154,16 @@
               if (cur) cur.placeholder = '如：墨尔本';
             });
           }
+          var dateInput = root.querySelector('[name="spot_date"]');
+          var curTrip = activeTrip();
+          if (dateInput && !dateInput.value && curTrip && curTrip.start_date) dateInput.value = curTrip.start_date;
+          focusSpotForm(true);
+        },
+        spotClick: function (spot) {
+          if (!spot) return;
+          state.editingSpotId = spot.id;
+          state.geoResults = [];
+          fillSpotForm(activeTrip());
         }
       });
 
@@ -2389,7 +2429,8 @@
           var fid = feats[0].properties.id;
           var spot = map.__lstmSpots && map.__lstmSpots[fid];
           if (spot) {
-            openSpotPopup(spot);
+            if (handler.spotClick) handler.spotClick(spot);
+            else openSpotPopup(spot);
             return;
           }
         }
