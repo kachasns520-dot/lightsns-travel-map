@@ -466,7 +466,7 @@
     var pad;
     var narrow = env.mobile || isNarrow();
     if (narrow) {
-      var bottom = Math.round((window.innerHeight || 800) * (kind === 'spot' ? 0.56 : 0.42)) + 28;
+      var bottom = Math.round((window.innerHeight || 800) * 0.4) + 28;
       pad = { top: 88, bottom: bottom, left: 20, right: 20 };
     } else if (kind === 'manage') {
       pad = { top: 70, bottom: 70, left: 330, right: 430 };
@@ -1282,6 +1282,68 @@
     return load();
   }
 
+  function setupSpotSwipe(panel, state, env) {
+    var startX = 0, startY = 0, dx = 0, dy = 0, active = false, axis = null;
+    panel.addEventListener('pointerdown', function (e) {
+      if (e.target.closest('button, a, input, textarea, select')) return;
+      startX = e.clientX;
+      startY = e.clientY;
+      dx = 0;
+      dy = 0;
+      axis = null;
+      active = true;
+    });
+    panel.addEventListener('pointermove', function (e) {
+      if (!active) return;
+      dx = e.clientX - startX;
+      dy = e.clientY - startY;
+      if (!axis) {
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) axis = 'x';
+        else if (Math.abs(dy) > 10) { axis = 'y'; active = false; return; }
+      }
+      if (axis !== 'x') return;
+      e.preventDefault();
+      panel.style.transition = 'none';
+      panel.style.setProperty('--sheet-x', Math.round(dx) + 'px');
+    });
+    function finish() {
+      if (!active) return;
+      active = false;
+      if (axis !== 'x') return;
+      var w = window.innerWidth || 390;
+      if (dx < -70 && state.next) {
+        panel.style.transition = 'transform 0.2s ease';
+        panel.style.setProperty('--sheet-x', (-w) + 'px');
+        window.__lstmSpotSlide = { enter: 1 };
+        window.__lstmSheetInstant = true;
+        var toNext = '/travel/spot/' + state.next.id;
+        setTimeout(function () { navigate(env, toNext); }, 150);
+        setTimeout(function () {
+          panel.style.transition = 'none';
+          panel.style.setProperty('--sheet-x', '0px');
+          if (window.__lstmSpotSlide && window.__lstmSpotSlide.enter === 1) window.__lstmSpotSlide = null;
+        }, 520);
+      } else if (dx > 70 && state.prev) {
+        panel.style.transition = 'transform 0.2s ease';
+        panel.style.setProperty('--sheet-x', w + 'px');
+        window.__lstmSpotSlide = { enter: -1 };
+        window.__lstmSheetInstant = true;
+        var toPrev = '/travel/spot/' + state.prev.id;
+        setTimeout(function () { navigate(env, toPrev); }, 150);
+        setTimeout(function () {
+          panel.style.transition = 'none';
+          panel.style.setProperty('--sheet-x', '0px');
+          if (window.__lstmSpotSlide && window.__lstmSpotSlide.enter === -1) window.__lstmSpotSlide = null;
+        }, 520);
+      } else {
+        panel.style.transition = 'transform 0.22s ease';
+        panel.style.setProperty('--sheet-x', '0px');
+      }
+    }
+    panel.addEventListener('pointerup', finish);
+    panel.addEventListener('pointercancel', finish);
+  }
+
   function renderSpot(env, root, id, launcher) {
     var state = { spot: {}, trip: {}, user: {}, prev: null, next: null, isLogin: false, myId: 0, isSelf: false, map: null, markers: {} };
 
@@ -1399,11 +1461,28 @@
           drawTrips(map, [trip], {});
           try {
             var flyOpts = { center: [Number(spot.lng), Number(spot.lat)], zoom: 6, duration: 1400, essential: true };
-            if (isNarrow()) flyOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.56), left: 20, right: 20 };
+            if (isNarrow()) flyOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
             map.flyTo(flyOpts);
           } catch (e) {}
           if (!isNarrow()) launcher.openSpotPopup(spot);
         });
+      }
+      var panelEl = root.querySelector('.lstm-spot-panel');
+      if (panelEl && isNarrow()) {
+        setupSpotSwipe(panelEl, state, env);
+        if (window.__lstmSpotSlide) {
+          var slide = window.__lstmSpotSlide;
+          window.__lstmSpotSlide = null;
+          var vw = window.innerWidth || 390;
+          panelEl.style.transition = 'none';
+          panelEl.style.setProperty('--sheet-x', (slide.enter > 0 ? vw : -vw) + 'px');
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              panelEl.style.transition = 'transform 0.22s ease';
+              panelEl.style.setProperty('--sheet-x', '0px');
+            });
+          });
+        }
       }
 
       launcher.setHandler({
@@ -1443,6 +1522,8 @@
           if (act === 'next-spot' && state.next) { navigate(env, '/travel/spot/' + state.next.id); return; }
         },
         keydown: function (e, el) {
+          if (e.key === 'ArrowLeft' && state.prev && (!el || !el.matches || !el.matches('input, textarea, select, [contenteditable]'))) { e.preventDefault(); navigate(env, '/travel/spot/' + state.prev.id); return; }
+          if (e.key === 'ArrowRight' && state.next && (!el || !el.matches || !el.matches('input, textarea, select, [contenteditable]'))) { e.preventDefault(); navigate(env, '/travel/spot/' + state.next.id); return; }
           if (e.key !== 'Enter') return;
           if (!el || !el.matches || !el.matches('[data-comment-input]')) return;
           e.preventDefault();
@@ -2015,62 +2096,90 @@
     var sheetObserver = null;
 
     function bindSheet(sheet, handle) {
-      var startY = 0, startH = 0, dy = 0, dragging = false;
-      var order = ['peek', 'default', 'expanded'];
-      function currentState() {
-        if (sheet.classList.contains('is-peek')) return 'peek';
-        if (sheet.classList.contains('is-expanded')) return 'expanded';
-        return 'default';
+      var offsets = null;
+      var state = 'closed';
+      var y = 0;
+      var drag = null;
+      function calc() {
+        var vh = window.innerHeight || 800;
+        return { expanded: 12, default: Math.max(80, vh - Math.round(vh * 0.4)), closed: Math.max(80, vh - 84), vh: vh };
       }
-      function snap(state) {
-        sheet.classList.remove('is-peek', 'is-expanded');
-        if (state === 'peek') sheet.classList.add('is-peek');
-        if (state === 'expanded') sheet.classList.add('is-expanded');
-        sheet.style.height = '';
-        sheet.style.transform = '';
+      function apply(nextY, animate) {
+        y = nextY;
+        sheet.style.transition = animate === false ? 'none' : '';
+        sheet.style.setProperty('--sheet-y', Math.round(nextY) + 'px');
       }
-      function step(dir) {
-        var i = order.indexOf(currentState());
-        var next = order[Math.max(0, Math.min(order.length - 1, i + dir))];
-        snap(next);
+      function setState(st, animate) {
+        state = st;
+        sheet.setAttribute('data-sheet-state', st);
+        offsets = calc();
+        apply(offsets[st], animate);
       }
+      offsets = calc();
+      sheet.__syncSheet = function () {
+        offsets = calc();
+        apply(offsets[state], false);
+      };
       handle.addEventListener('click', function () {
         if (handle.__moved) { handle.__moved = false; return; }
-        step(currentState() === 'expanded' ? -1 : 1);
+        if (state === 'closed') setState('default', true);
+        else if (state === 'expanded') setState('default', true);
+        else setState('closed', true);
       });
       handle.addEventListener('pointerdown', function (e) {
-        dragging = true;
-        dy = 0;
-        startY = e.clientY;
-        startH = sheet.getBoundingClientRect().height;
+        offsets = calc();
+        drag = { startY: e.clientY, start: y, lastY: e.clientY, lastT: Date.now(), vy: 0 };
         handle.__moved = false;
         try { handle.setPointerCapture(e.pointerId); } catch (err) {}
         sheet.classList.add('is-dragging');
         e.preventDefault();
       });
       handle.addEventListener('pointermove', function (e) {
-        if (!dragging) return;
-        dy = e.clientY - startY;
+        if (!drag) return;
+        var dy = e.clientY - drag.startY;
         if (Math.abs(dy) > 6) handle.__moved = true;
-        var h = Math.max(76, Math.min((window.innerHeight || 800) * 0.92, startH - dy));
-        sheet.style.height = h + 'px';
-        sheet.style.transform = 'translateY(0)';
+        var now = Date.now();
+        if (now - drag.lastT > 0) drag.vy = (e.clientY - drag.lastY) / (now - drag.lastT);
+        drag.lastY = e.clientY;
+        drag.lastT = now;
+        var next = Math.max(offsets.expanded, Math.min(offsets.closed, drag.start + dy));
+        apply(next, false);
       });
-      function endDrag() {
-        if (!dragging) return;
-        dragging = false;
+      function end() {
+        if (!drag) return;
+        var d = drag;
+        drag = null;
         sheet.classList.remove('is-dragging');
-        sheet.style.height = '';
-        sheet.style.transform = '';
-        if (dy < -40) step(1);
-        else if (dy > 40) step(-1);
+        var projected = y + d.vy * 120;
+        var pts = [offsets.expanded, offsets.default, offsets.closed];
+        var best = pts[0];
+        var bd = Math.abs(projected - pts[0]);
+        for (var i = 1; i < pts.length; i++) {
+          var dd = Math.abs(projected - pts[i]);
+          if (dd < bd) { bd = dd; best = pts[i]; }
+        }
+        var st = best === offsets.expanded ? 'expanded' : (best === offsets.closed ? 'closed' : 'default');
+        setState(st, true);
       }
-      handle.addEventListener('pointerup', endDrag);
-      handle.addEventListener('pointercancel', endDrag);
+      handle.addEventListener('pointerup', end);
+      handle.addEventListener('pointercancel', end);
+      apply(offsets.closed, false);
+      sheet.setAttribute('data-sheet-state', 'closed');
+      if (window.__lstmSheetInstant) {
+        window.__lstmSheetInstant = false;
+        state = 'default';
+        sheet.setAttribute('data-sheet-state', 'default');
+        apply(offsets.default, false);
+        return;
+      }
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () { setState('default', true); });
+      });
     }
 
     function decorateSheets() {
       if (!overlaysEl) return;
+      if (!root.classList.contains('lstm--mobile')) return;
       var sheets = overlaysEl.querySelectorAll('.lstm-sidebar, .lstm-spot-panel, .lstm-profile-about');
       Array.prototype.forEach.call(sheets, function (sheet) {
         sheet.classList.add('lstm-sheet');
@@ -2082,12 +2191,6 @@
           sheet.insertBefore(handle, sheet.firstChild);
           bindSheet(sheet, handle);
         }
-        if (!sheet.getAttribute('data-sheet-ready')) {
-          sheet.setAttribute('data-sheet-ready', '1');
-          requestAnimationFrame(function () {
-            requestAnimationFrame(function () { sheet.classList.add('is-up'); });
-          });
-        }
       });
     }
 
@@ -2097,7 +2200,22 @@
     }
     function onResize() {
       root.classList.toggle('lstm--mobile', narrowNow());
+      if (!root.classList.contains('lstm--mobile') && overlaysEl) {
+        Array.prototype.forEach.call(overlaysEl.querySelectorAll('.lstm-sheet'), function (sheet) {
+          sheet.classList.remove('lstm-sheet');
+          sheet.style.transform = '';
+          sheet.style.removeProperty('--sheet-y');
+          sheet.style.removeProperty('--sheet-x');
+          sheet.style.transition = '';
+          sheet.removeAttribute('data-sheet-state');
+        });
+      }
       decorateSheets();
+      if (overlaysEl) {
+        Array.prototype.forEach.call(overlaysEl.querySelectorAll('.lstm-sheet'), function (sheet) {
+          if (sheet.__syncSheet) sheet.__syncSheet();
+        });
+      }
       if (map) { try { map.resize(); } catch (e) {} }
     }
     window.addEventListener('resize', onResize);
@@ -2297,38 +2415,56 @@
       }
     }
 
+    function openPhotoFromEl(el) {
+      var items = [];
+      var gallery = el.closest('[data-photos]');
+      if (gallery) {
+        try { items = JSON.parse(gallery.getAttribute('data-photos') || '[]') || []; } catch (err) { items = []; }
+      }
+      if (!items.length) {
+        var holder = el.closest('.lstm-photo-row, .lstm-photo-edit-row');
+        if (holder) {
+          Array.prototype.forEach.call(holder.querySelectorAll('[data-action="view-photo"]'), function (b) {
+            items.push({ url: b.getAttribute('data-url'), caption: b.getAttribute('data-caption') || '' });
+          });
+        }
+      }
+      var idx = 0;
+      var clickedUrl = el.getAttribute('data-url');
+      for (var i = 0; i < items.length; i++) { if (items[i].url === clickedUrl) { idx = i; break; } }
+      if (!items.length) items.push({ url: clickedUrl, caption: el.getAttribute('data-caption') || '' });
+      openLightbox(items, idx);
+    }
+
+    function onCaptureClick(event) {
+      if (!root.contains(event.target)) return;
+      var el = event.target.closest('[data-action]');
+      if (el) {
+        var act = el.getAttribute('data-action');
+        if (act === 'login') { event.preventDefault(); event.stopPropagation(); goLogin(env); return; }
+        if (act === 'go-back') { event.preventDefault(); event.stopPropagation(); goBack(env, el.getAttribute('data-fallback')); return; }
+        if (act === 'view-photo') { event.preventDefault(); event.stopPropagation(); openPhotoFromEl(el); return; }
+      }
+      var nav = event.target.closest('[data-nav]');
+      if (nav) {
+        event.preventDefault();
+        event.stopPropagation();
+        navigate(env, nav.getAttribute('data-nav'));
+      }
+    }
+
     function onClick(event) {
       var el = event.target.closest('[data-action]');
       if (el) {
         var act = el.getAttribute('data-action');
         if (act === 'login') { goLogin(env); return; }
         if (act === 'go-back') { event.preventDefault(); goBack(env, el.getAttribute('data-fallback')); return; }
-        if (act === 'view-photo') {
-          event.preventDefault();
-          var items = [];
-          var gallery = el.closest('[data-photos]');
-          if (gallery) {
-            try { items = JSON.parse(gallery.getAttribute('data-photos') || '[]') || []; } catch (err) { items = []; }
-          }
-          if (!items.length) {
-            var holder = el.closest('.lstm-photo-row, .lstm-photo-edit-row');
-            if (holder) {
-              Array.prototype.forEach.call(holder.querySelectorAll('[data-action="view-photo"]'), function (b) {
-                items.push({ url: b.getAttribute('data-url'), caption: b.getAttribute('data-caption') || '' });
-              });
-            }
-          }
-          var idx = 0;
-          var clickedUrl = el.getAttribute('data-url');
-          for (var i = 0; i < items.length; i++) { if (items[i].url === clickedUrl) { idx = i; break; } }
-          if (!items.length) items.push({ url: clickedUrl, caption: el.getAttribute('data-caption') || '' });
-          openLightbox(items, idx);
-          return;
-        }
+        if (act === 'view-photo') { event.preventDefault(); openPhotoFromEl(el); return; }
       }
       var nav = event.target.closest('[data-nav]');
       if (nav) {
         event.preventDefault();
+        event.stopPropagation();
         navigate(env, nav.getAttribute('data-nav'));
         return;
       }
@@ -2355,8 +2491,9 @@
       if (handler.keydown) handler.keydown(event, el);
     }
 
-    function onPopState() {
+    function onPopState(event) {
       if (disposed) return;
+      if (env.mobile) return;
       if (/\/travel(\/|$)/.test(location.pathname)) {
         renderPage(parseRoute());
       } else {
@@ -2365,6 +2502,7 @@
     }
 
     root.addEventListener('click', onClick);
+    window.addEventListener('click', onCaptureClick, true);
     root.addEventListener('change', onChange);
     root.addEventListener('input', onInput);
     root.addEventListener('keydown', onKeydown);
@@ -2426,6 +2564,7 @@
         disposed = true;
         if (!env.mobile) document.body.classList.remove('lstm-immersive');
         window.removeEventListener('resize', onResize);
+        window.removeEventListener('click', onCaptureClick, true);
         if (sheetObserver) { try { sheetObserver.disconnect(); } catch (e) {} }
         root.removeEventListener('click', onClick);
         root.removeEventListener('change', onChange);
