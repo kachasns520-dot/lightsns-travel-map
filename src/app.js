@@ -783,40 +783,102 @@
       '</div></article>';
   }
 
+  function plazaRowHtml(trip) {
+    var u = trip.user || {};
+    var stats = tripStats(trip);
+    var spots = trip.spots || [];
+    var flag = '';
+    for (var i = 0; i < spots.length; i++) {
+      if (spots[i].country_code) { flag = flagEmoji(spots[i].country_code); break; }
+    }
+    var modes = tripModes(trip);
+    var chips = spots.slice(0, 4).map(function (s) {
+      var m = modeOf(s.mode);
+      return '<span class="lstm-plaza-spot"><i class="lstm-dot" style="background:' + m.color + '"></i>' + esc(s.name) + '</span>';
+    }).join('');
+    if (spots.length > 4) chips += '<span class="lstm-plaza-spot is-more">+' + (spots.length - 4) + '</span>';
+    return '<a class="lstm-trip-item lstm-plaza-row" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-nav="/travel/trip/' + trip.id + '" data-trip-id="' + trip.id + '">' +
+      tripThumbHtml(trip) +
+      '<span class="lstm-trip-body">' +
+      '<span class="lstm-trip-name">' + esc(trip.title) + '</span>' +
+      '<span class="lstm-trip-date">' + esc(u.nickname || '旅行者') + ' · ' + esc(dateRangeText(trip)) + (flag ? ' <span class="lstm-flag">' + flag + '</span>' : '') + '</span>' +
+      '<span class="lstm-trip-meta">' + spots.length + ' 个点位' + (stats && stats.km > 0 ? ' · ' + fmtKm(stats.km) : '') + (modes.length ? ' · ' + modes.map(function (name) { return esc(modeOf(name).label); }).join('/') : '') + '</span>' +
+      (chips ? '<span class="lstm-plaza-row-spots">' + chips + '</span>' : '') +
+      '</span></a>';
+  }
+
   function renderHome(env, root, launcher) {
     return api(env, 'directory', {}).then(function (data) {
-      var users = data.users || [];
       var feed = data.feed || [];
-      var actions = '<div class="lstm-actions">';
+      var users = data.users || [];
+      var allModes = [];
+      feed.forEach(function (t) {
+        tripModes(t).forEach(function (m) { if (allModes.indexOf(m) < 0) allModes.push(m); });
+      });
+      var actions = '';
       if (data.is_login) {
-        actions += '<a class="lstm-btn lstm-btn-primary" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理我的旅行地图</a>';
-        actions += '<a class="lstm-btn" href="' + esc(fullPath('/travel/u/' + data.my_user_id)) + '" data-nav="/travel/u/' + data.my_user_id + '">我的地图</a>';
+        actions += '<a class="lstm-sort" href="' + esc(fullPath('/travel/u/' + data.my_user_id)) + '" data-nav="/travel/u/' + data.my_user_id + '">我的地图</a>';
+        actions += '<a class="lstm-sort" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理</a>';
       } else {
-        actions += '<button type="button" class="lstm-btn lstm-btn-primary" data-action="login">登录后建我的旅行地图</button>';
+        actions += '<button type="button" class="lstm-sort" data-action="login">登录</button>';
       }
-      actions += '</div>';
-      var html = '<div class="lstm-doc-wrap">' +
-        '<div class="lstm-doc-hero"><div><h1>旅行广场</h1><p>看看大家最近走过的路线、点位和照片，点开就能看完整旅行地图。</p></div>' + actions + '</div>';
-      if (feed.length) {
-        html += '<section class="lstm-plaza-section"><div class="lstm-plaza-head"><h2>最新行程</h2><span>' + feed.length + ' 条更新</span></div>' +
-          '<div class="lstm-plaza-list">' + feed.map(plazaCardHtml).join('') + '</div></section>';
-      } else {
-        html += '<div class="lstm-empty">还没有人发布行程</div>';
-      }
+      var rows = feed.map(plazaRowHtml).join('');
+      var usersHtml = '';
       if (users.length) {
-        html += '<section class="lstm-plaza-section"><div class="lstm-plaza-head"><h2>旅行者地图</h2><span>' + users.length + ' 位旅行者</span></div>' +
-          '<div class="lstm-user-grid">' + users.map(function (u) {
-            var link = '/travel/u/' + u.user_id;
-            return '<a class="lstm-user-card" href="' + esc(fullPath(link)) + '" data-nav="' + link + '">' +
-              '<img class="lstm-avatar" src="' + esc(u.avatar_url) + '" alt="">' +
-              '<span class="lstm-user-info"><span class="lstm-user-name">' + esc(u.nickname) + ' 的旅行地图</span>' +
-              '<span class="lstm-user-meta">' + u.trip_count + ' 条行程 · ' + u.spot_count + ' 个点位</span></span>' +
-              '<span class="lstm-arrow">→</span></a>';
-          }).join('') + '</div></section>';
+        usersHtml = '<div class="lstm-plaza-users-head">旅行者地图</div>' + users.map(function (u) {
+          var link = '/travel/u/' + u.user_id;
+          return '<a class="lstm-trip-item lstm-plaza-user" href="' + esc(fullPath(link)) + '" data-nav="' + link + '">' +
+            '<span class="lstm-trip-thumb lstm-plaza-user-thumb"><img class="lstm-avatar" src="' + esc(u.avatar_url) + '" alt=""></span>' +
+            '<span class="lstm-trip-body"><span class="lstm-trip-name">' + esc(u.nickname) + '</span>' +
+            '<span class="lstm-trip-meta">' + u.trip_count + ' 条行程 · ' + u.spot_count + ' 个点位</span></span>' +
+            '<span class="lstm-arrow">→</span></a>';
+        }).join('');
       }
-      html += '</div>';
-      launcher.doc.innerHTML = html;
+      var html = '<div class="lstm-card lstm-head-card lstm-plaza-head-card">' +
+        '<span class="lstm-head-back is-hidden">‹</span>' +
+        '<span class="lstm-head-avatar lstm-plaza-logo">🧭</span>' +
+        '<span class="lstm-head-text"><span class="lstm-head-title">旅行广场</span>' +
+        '<span class="lstm-head-sub">看看大家最近走过的路线与照片</span></span></div>' +
+        legendFloatHtml(allModes) +
+        '<aside class="lstm-card lstm-sidebar">' +
+        '<div class="lstm-sidebar-head"><span class="lstm-caps">最新行程 ' + feed.length + '</span>' +
+        '<span class="lstm-sidebar-actions">' + actions + '</span></div>' +
+        '<div class="lstm-sidebar-list">' +
+        (rows || '<div class="lstm-sidebar-empty">还没有人发布行程。</div>') +
+        usersHtml +
+        '</div></aside>' +
+        brandHtml();
+      launcher.overlays.innerHTML = html;
       launcher.setTitle('旅行广场 - ' + launcher.siteName());
+
+      var map = launcher.getMap();
+      var tripsWithSpots = feed.filter(function (t) { return (t.spots || []).length > 0; });
+      var allBounds = [];
+      tripsWithSpots.forEach(function (t) {
+        t.spots.forEach(function (s) { allBounds.push([Number(s.lat), Number(s.lng)]); });
+      });
+      if (map && tripsWithSpots.length) {
+        launcher.whenMap(function () {
+          launcher.clearMap();
+          drawTrips(map, tripsWithSpots, {});
+          if (allBounds.length) fitBoundsWithChrome(env, map, allBounds, 'home', 6);
+        });
+      }
+      if (map && !isNarrow()) {
+        Array.prototype.forEach.call(launcher.overlays.querySelectorAll('.lstm-plaza-row'), function (row) {
+          var tid = parseInt(row.getAttribute('data-trip-id'), 10);
+          var trip = null;
+          feed.forEach(function (t) { if (t.id === tid) trip = t; });
+          if (!trip || !(trip.spots || []).length) return;
+          row.addEventListener('mouseenter', function () {
+            var b = trip.spots.map(function (s) { return [Number(s.lat), Number(s.lng)]; });
+            fitBoundsWithChrome(env, map, b, 'trip', 7);
+          });
+          row.addEventListener('mouseleave', function () {
+            if (allBounds.length) fitBoundsWithChrome(env, map, allBounds, 'home', 6);
+          });
+        });
+      }
     });
   }
 
@@ -2120,31 +2182,21 @@
         offsets = calc();
         apply(offsets[state], false);
       };
-      handle.addEventListener('click', function () {
-        if (handle.__moved) { handle.__moved = false; return; }
-        if (state === 'closed') setState('default', true);
-        else if (state === 'expanded') setState('default', true);
-        else setState('closed', true);
-      });
-      handle.addEventListener('pointerdown', function (e) {
+      function startDrag(clientY) {
         offsets = calc();
-        drag = { startY: e.clientY, start: y, lastY: e.clientY, lastT: Date.now(), vy: 0 };
-        handle.__moved = false;
-        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+        drag = { startY: clientY, start: y, lastY: clientY, lastT: Date.now(), vy: 0 };
         sheet.classList.add('is-dragging');
-        e.preventDefault();
-      });
-      handle.addEventListener('pointermove', function (e) {
+      }
+      function moveDrag(clientY) {
         if (!drag) return;
-        var dy = e.clientY - drag.startY;
-        if (Math.abs(dy) > 6) handle.__moved = true;
+        var dy = clientY - drag.startY;
         var now = Date.now();
-        if (now - drag.lastT > 0) drag.vy = (e.clientY - drag.lastY) / (now - drag.lastT);
-        drag.lastY = e.clientY;
+        if (now - drag.lastT > 0) drag.vy = (clientY - drag.lastY) / (now - drag.lastT);
+        drag.lastY = clientY;
         drag.lastT = now;
         var next = Math.max(offsets.expanded, Math.min(offsets.closed, drag.start + dy));
         apply(next, false);
-      });
+      }
       function end() {
         if (!drag) return;
         var d = drag;
@@ -2161,8 +2213,60 @@
         var st = best === offsets.expanded ? 'expanded' : (best === offsets.closed ? 'closed' : 'default');
         setState(st, true);
       }
+      handle.addEventListener('click', function () {
+        if (handle.__moved) { handle.__moved = false; return; }
+        if (state === 'closed') setState('default', true);
+        else if (state === 'expanded') setState('default', true);
+        else setState('closed', true);
+      });
+      handle.addEventListener('pointerdown', function (e) {
+        startDrag(e.clientY);
+        handle.__moved = false;
+        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+        e.preventDefault();
+      });
+      handle.addEventListener('pointermove', function (e) {
+        if (!drag) return;
+        if (Math.abs(e.clientY - drag.startY) > 6) handle.__moved = true;
+        moveDrag(e.clientY);
+      });
       handle.addEventListener('pointerup', end);
       handle.addEventListener('pointercancel', end);
+      var touch = null;
+      sheet.addEventListener('touchstart', function (e) {
+        if (e.touches.length !== 1) { touch = null; return; }
+        if (e.target.closest('.lstm-sheet-handle')) return;
+        var t = e.touches[0];
+        var scroller = sheet.classList.contains('lstm-sidebar') ? sheet.querySelector('.lstm-sidebar-list') : sheet;
+        touch = { x: t.clientX, y: t.clientY, axis: null, scroller: scroller };
+      }, { passive: true });
+      sheet.addEventListener('touchmove', function (e) {
+        if (!touch || e.touches.length !== 1) return;
+        var t = e.touches[0];
+        var dx = t.clientX - touch.x;
+        var dy = t.clientY - touch.y;
+        if (!touch.axis) {
+          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) { touch.axis = 'x'; return; }
+          if (Math.abs(dy) < 8) return;
+          var sc = touch.scroller;
+          var atTop = !sc || sc.scrollTop <= 0;
+          if (state === 'expanded' && !(atTop && dy > 0)) { touch.axis = 'scroll'; return; }
+          if (state === 'default' && !atTop) { touch.axis = 'scroll'; return; }
+          touch.axis = 'sheet';
+          startDrag(touch.y);
+        }
+        if (touch.axis !== 'sheet') return;
+        e.preventDefault();
+        moveDrag(t.clientY);
+      }, { passive: false });
+      function touchEnd() {
+        if (!touch) return;
+        var t = touch;
+        touch = null;
+        if (t.axis === 'sheet') end();
+      }
+      sheet.addEventListener('touchend', touchEnd);
+      sheet.addEventListener('touchcancel', touchEnd);
       apply(offsets.closed, false);
       sheet.setAttribute('data-sheet-state', 'closed');
       if (window.__lstmSheetInstant) {
@@ -2513,7 +2617,7 @@
       renderSeq++;
       handler = { click: null, change: null, input: null, keydown: null };
       closeLightbox();
-      var isDoc = routeInfo.name === 'home';
+      var isDoc = false;
       root.classList.toggle('lstm-doc', isDoc);
       root.classList.toggle('lstm-full', !isDoc);
       root.classList.toggle('lstm-wide-panel', routeInfo.name === 'spot');

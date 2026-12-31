@@ -1607,3 +1607,14 @@ body.lstm-immersive .lightsns-external-video-root { display: none !important; }
 }
 
 .lstm-sheet-handle { display: none; }
+
+.lstm-plaza-logo { display: flex; align-items: center; justify-content: center; font-size: 18px; background: #e8f1ff; }
+.lstm-plaza-row { align-items: flex-start; }
+.lstm-plaza-row .lstm-trip-body { min-width: 0; }
+.lstm-plaza-row-spots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.lstm-plaza-row-spots .lstm-plaza-spot { padding: 2px 7px; font-size: 11px; }
+.lstm-plaza-users-head { margin: 14px 12px 6px; padding-top: 12px; border-top: 1px solid #eef2f7; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #7a8a9b; }
+.lstm-plaza-user { align-items: center; }
+.lstm-root .lstm-plaza-user-thumb { display: flex; align-items: center; justify-content: center; background: #f1f5f9; width: 44px; height: 44px; border-radius: 50%; flex: none; }
+.lstm-plaza-user-thumb .lstm-avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; }
+.lstm-plaza-user .lstm-arrow { margin-left: auto; color: #9aa7b5; }
