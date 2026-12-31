@@ -1,0 +1,32 @@
+{
+  "module": {
+    "id": "lightsns-pc-page-travel-map",
+    "version": "1.4.5",
+    "display-name": "旅行地图",
+    "summary": "像 TravelMap 一样的旅行足迹地图：每人一张自己的地图页，登录后可在地图上添加行程、点位、照片与路线"
+  },
+  "catalog": {
+    "module-type": "page",
+    "platform": "pc",
+    "author": "lightsns",
+    "price": { "amount": "0", "price-type": "cny" },
+    "logo": "catalog/logo.svg",
+    "cover": "catalog/cover.svg",
+    "page-route": {
+      "path": "/travel",
+      "title": "旅行地图",
+      "option-key": "lightsns_travel_map_route",
+      "platform": "any",
+      "on-request": true,
+      "sub-routes": [
+        { "name": "manage", "path": "/manage", "title": "管理我的旅行地图" },
+        { "name": "u", "path": "/u/{uid}", "title": "旅行地图" },
+        { "name": "trip", "path": "/trip/{id}", "title": "行程" },
+        { "name": "spot", "path": "/spot/{id}", "title": "点位" },
+        { "name": "group", "path": "/group/{id}", "title": "行程分组" },
+        { "name": "about", "path": "/u/{uid}/about", "title": "关于" }
+      ]
+    }
+  },
+  "runtime": { "component": "backend/module.wasm" }
+}

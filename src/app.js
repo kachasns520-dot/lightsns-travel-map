@@ -1,0 +1,2209 @@
+(function () {
+  var MODULE_ID = 'lightsns-pc-page-travel-map';
+  var MODES = {
+    cycling: { label: '骑行', color: '#f59e0b' },
+    rowing: { label: '划船', color: '#2563eb' },
+    hiking: { label: '徒步', color: '#16a34a' },
+    hitchhiking: { label: '搭车', color: '#9333ea' },
+    driving: { label: '自驾', color: '#7c3aed' },
+    boat: { label: '船', color: '#0ea5e9' },
+    bus: { label: '巴士', color: '#65a30d' },
+    train: { label: '火车', color: '#dc2626' },
+    motorbike: { label: '摩托', color: '#db2777' },
+    running: { label: '跑步', color: '#059669' },
+    swimming: { label: '游泳', color: '#0891b2' },
+    other: { label: '其他', color: '#64748b' }
+  };
+  var MODE_ORDER = Object.keys(MODES);
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  function modeOf(name) {
+    return MODES[name] || MODES.other;
+  }
+
+  function baseUrl() {
+    return (window.ls && window.ls.home_url) ? window.ls.home_url : '';
+  }
+
+  function fullPath(p) {
+    return baseUrl() + p;
+  }
+
+  function fmtDateCn(s) {
+    if (!s) return '';
+    var m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return s;
+    return parseInt(m[1], 10) + '年' + parseInt(m[2], 10) + '月' + parseInt(m[3], 10) + '日';
+  }
+
+  function dateRangeText(trip) {
+    if (!trip.start_date && !trip.end_date) return '未填写日期';
+    if (trip.start_date === trip.end_date) return fmtDateCn(trip.start_date);
+    if (trip.start_date && trip.end_date && trip.start_date.slice(0, 4) === trip.end_date.slice(0, 4)) {
+      return fmtDateCn(trip.start_date) + ' – ' + fmtDateCn(trip.end_date).replace(/^\d+年/, '');
+    }
+    return [fmtDateCn(trip.start_date), fmtDateCn(trip.end_date)].filter(Boolean).join(' – ');
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return '';
+    var d = new Date(ts * 1000);
+    if (isNaN(d.getTime())) return '';
+    function pad(n) { return n < 10 ? '0' + n : String(n); }
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function haversine(a, b) {
+    var R = 6371;
+    var lat1 = Number(a.lat) * Math.PI / 180;
+    var lat2 = Number(b.lat) * Math.PI / 180;
+    var dLat = (Number(b.lat) - Number(a.lat)) * Math.PI / 180;
+    var dLng = (Number(b.lng) - Number(a.lng)) * Math.PI / 180;
+    var x = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+  }
+
+  function fmtKm(km) {
+    return Math.round(km).toLocaleString('zh-CN') + ' km';
+  }
+
+  function tripStats(trip) {
+    var spots = trip.spots || [];
+    var km = 0;
+    for (var i = 1; i < spots.length; i++) km += haversine(spots[i - 1], spots[i]);
+    var days = 0;
+    if (trip.start_date && trip.end_date) {
+      var s = new Date(trip.start_date + 'T00:00:00Z').getTime();
+      var e = new Date(trip.end_date + 'T00:00:00Z').getTime();
+      if (!isNaN(s) && !isNaN(e) && e >= s) days = Math.round((e - s) / 86400000) + 1;
+    }
+    return { km: km, days: days };
+  }
+
+  function loadCss(href) {
+    var existing = document.querySelector('link[data-lstm-css="' + href + '"]');
+    if (existing) {
+      if (existing.getAttribute('data-loaded') === '1') return Promise.resolve();
+      return new Promise(function (resolve) {
+        existing.addEventListener('load', function () { resolve(); });
+        existing.addEventListener('error', function () { resolve(); });
+        setTimeout(resolve, 1500);
+      });
+    }
+    return new Promise(function (resolve) {
+      var link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = href;
+      link.setAttribute('data-lstm-css', href);
+      link.addEventListener('load', function () { link.setAttribute('data-loaded', '1'); resolve(); });
+      link.addEventListener('error', function () { resolve(); });
+      setTimeout(resolve, 1500);
+      document.head.appendChild(link);
+    });
+  }
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var existing = document.querySelector('script[data-lstm-js="' + src + '"]');
+      if (existing) {
+        if (existing.getAttribute('data-loaded') === '1') return resolve();
+        existing.addEventListener('load', function () { resolve(); });
+        existing.addEventListener('error', function () { reject(new Error('地图组件加载失败')); });
+        return;
+      }
+      var script = document.createElement('script');
+      script.src = src;
+      script.async = true;
+      script.setAttribute('data-lstm-js', src);
+      script.onload = function () { script.setAttribute('data-loaded', '1'); resolve(); };
+      script.onerror = function () { reject(new Error('地图组件加载失败')); };
+      document.body.appendChild(script);
+    });
+  }
+
+  function ensureMapLibre(env) {
+    if (window.maplibregl) return Promise.resolve();
+    return loadCss(env.asset + 'vendor/maplibre-gl.css').then(function () {
+      return loadScript(env.asset + 'vendor/maplibre-gl.js');
+    }).then(function () {
+      if (!window.maplibregl) throw new Error('地图组件加载失败');
+    });
+  }
+
+  function api(env, action, data) {
+    return LS.request(env.action + action, data || {}, { api_type: 'full' }).then(
+      function (res) {
+        if (!res) throw new Error('请求失败');
+        if (res.code !== 1) throw new Error(res.msg || '请求失败');
+        return res.data || {};
+      },
+      function (err) {
+        throw new Error((err && err.msg) || '请求失败');
+      }
+    );
+  }
+
+  function uploadFile(env, action, data) {
+    return LS.upload({ api: env.action + action, data: data }).then(
+      function (res) {
+        if (!res) throw new Error('上传失败');
+        if (res.code !== 1) throw new Error(res.msg || '上传失败');
+        return res.data || {};
+      },
+      function (err) {
+        throw new Error((err && err.msg) || '上传失败');
+      }
+    );
+  }
+
+  function toast(msg, kind) {
+    try {
+      if (!window.LS || !LS.ui || !LS.ui.toast) return;
+      if (typeof LS.ui.toast === 'function') { LS.ui.toast(msg); return; }
+      var fn = LS.ui.toast[kind === 'error' ? 'error' : 'success'];
+      if (typeof fn === 'function') fn(msg);
+    } catch (e) {}
+  }
+
+  function goLogin(env) {
+    if (env.mobile && window.LS && LS.router && typeof LS.router.push === 'function') {
+      LS.router.push('/login');
+      return;
+    }
+    if (window.LS && LS.loginDialog && typeof LS.loginDialog.open === 'function') {
+      LS.loginDialog.open();
+      return;
+    }
+    location.href = fullPath('/login');
+  }
+
+  function navigate(env, path) {
+    if (env.navigate) {
+      env.navigate(path);
+      return;
+    }
+    if (env.mobile && window.LS && LS.router && typeof LS.router.push === 'function') {
+      LS.router.push(path);
+      return;
+    }
+    location.href = fullPath(path);
+  }
+
+  function parseRoute() {
+    var p = location.pathname.replace(/\/+$/, '');
+    var m;
+    if (/\/travel\/manage$/.test(p)) return { name: 'manage' };
+    m = p.match(/\/travel\/u\/(\d+)\/about$/);
+    if (m) return { name: 'about', uid: parseInt(m[1], 10) };
+    m = p.match(/\/travel\/u\/(\d+)$/);
+    if (m) return { name: 'user', uid: parseInt(m[1], 10) };
+    m = p.match(/\/travel\/group\/(\d+)$/);
+    if (m) return { name: 'group', id: parseInt(m[1], 10) };
+    m = p.match(/\/travel\/trip\/(\d+)$/);
+    if (m) return { name: 'trip', id: parseInt(m[1], 10) };
+    m = p.match(/\/travel\/spot\/(\d+)$/);
+    if (m) return { name: 'spot', id: parseInt(m[1], 10) };
+    return { name: 'home' };
+  }
+
+  function flagEmoji(code) {
+    code = String(code || '').toUpperCase();
+    if (!/^[A-Z]{2}$/.test(code)) return '';
+    var base = 0x1F1E6;
+    return String.fromCodePoint(base + code.charCodeAt(0) - 65) + String.fromCodePoint(base + code.charCodeAt(1) - 65);
+  }
+
+  function tripModes(trip) {
+    var list = [];
+    (trip.spots || []).forEach(function (s) {
+      if (list.indexOf(s.mode) < 0) list.push(s.mode);
+    });
+    return list;
+  }
+
+  function modeLegendHtml(modes) {
+    if (!modes.length) return '';
+    return '<div class="lstm-legend">' + modes.map(function (name) {
+      var m = modeOf(name);
+      return '<span class="lstm-legend-item"><i class="lstm-dot" style="background:' + m.color + '"></i>' + esc(m.label) + '</span>';
+    }).join('') + '</div>';
+  }
+
+  function firstPhoto(trip) {
+    var spots = trip.spots || [];
+    for (var i = 0; i < spots.length; i++) {
+      if (spots[i].photos && spots[i].photos.length) return spots[i].photos[0];
+    }
+    return null;
+  }
+
+  function tripThumbHtml(trip) {
+    var p = firstPhoto(trip);
+    if (p) {
+      return '<span class="lstm-trip-thumb"><img src="' + esc(p.thumb_url || p.url) + '" alt="" loading="lazy"></span>';
+    }
+    var modes = tripModes(trip);
+    var color = modes.length ? modeOf(modes[0]).color : '#2563eb';
+    return '<span class="lstm-trip-thumb lstm-trip-thumb-empty" style="background:' + color + '1a;color:' + color + '">' +
+      '<i class="lstm-pin" style="background:' + color + '"></i></span>';
+  }
+
+  function tripItemHtml(trip, stats, active) {
+    var flag = '';
+    var spots = trip.spots || [];
+    for (var i = 0; i < spots.length; i++) {
+      if (spots[i].country_code) { flag = flagEmoji(spots[i].country_code); break; }
+    }
+    return '<a class="lstm-trip-item' + (active ? ' is-active' : '') + '" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-nav="/travel/trip/' + trip.id + '" data-trip-id="' + trip.id + '">' +
+      tripThumbHtml(trip) +
+      '<span class="lstm-trip-body">' +
+      '<span class="lstm-trip-name">' + esc(trip.title) + '</span>' +
+      '<span class="lstm-trip-date">' + esc(dateRangeText(trip)) + (flag ? ' <span class="lstm-flag">' + flag + '</span>' : '') + '</span>' +
+      '<span class="lstm-trip-meta">' + trip.spots.length + ' 个点位' + (stats && stats.km > 0 ? ' · ' + fmtKm(stats.km) : '') + '</span>' +
+      '</span></a>';
+  }
+
+  function groupItemHtml(group, trips) {
+    var pics = [];
+    trips.forEach(function (t) {
+      if (pics.length < 3) {
+        var p = firstPhoto(t);
+        if (p) pics.push(p.thumb_url || p.url);
+      }
+    });
+    var thumbs;
+    if (!pics.length) {
+      var color = trips.length && tripModes(trips[0]).length ? modeOf(tripModes(trips[0])[0]).color : '#2f80ed';
+      thumbs = '<span class="lstm-trip-thumb lstm-trip-thumb-empty" style="background:' + color + '1a"><i class="lstm-pin" style="background:' + color + '"></i></span>';
+    } else if (pics.length === 1) {
+      thumbs = '<span class="lstm-trip-thumb"><img src="' + esc(pics[0]) + '" alt="" loading="lazy"></span>';
+    } else {
+      thumbs = '<span class="lstm-trip-thumb lstm-group-thumb">' + pics.map(function (u, i) {
+        return '<img class="lstm-group-stack" src="' + esc(u) + '" alt="" style="z-index:' + (i + 1) + '" loading="lazy">';
+      }).join('') + '</span>';
+    }
+    return '<a class="lstm-trip-item lstm-group-item" href="' + esc(fullPath('/travel/group/' + group.id)) + '" data-nav="/travel/group/' + group.id + '" data-group-id="' + group.id + '">' +
+      thumbs +
+      '<span class="lstm-trip-body">' +
+      '<span class="lstm-trip-name">' + esc(group.name) + '</span>' +
+      '<span class="lstm-trip-date">' + trips.length + ' 条行程</span>' +
+      '</span></a>';
+  }
+
+  function popupHtml(spot) {
+    var mode = modeOf(spot.mode);
+    var photos = spot.photos || [];
+    var img = photos.length ? '<img class="lstm-pop-img" src="' + esc(photos[0].thumb_url || photos[0].url) + '" alt="">' : '';
+    return '<div class="lstm-pop">' + img +
+      '<strong>' + esc(spot.name) + '</strong>' +
+      '<div class="lstm-pop-meta">' + esc(fmtDateCn(spot.visited_on)) + (spot.visited_on ? ' · ' : '') + esc(mode.label) + '</div>' +
+      (spot.note ? '<div class="lstm-pop-note">' + esc(spot.note) + '</div>' : '') +
+      '<a class="lstm-pop-link" href="' + esc(fullPath('/travel/spot/' + spot.id)) + '" data-nav="/travel/spot/' + spot.id + '">查看点位 →</a>' +
+      '</div>';
+  }
+
+  function drawTrips(map, trips, opts) {
+    opts = opts || {};
+    var lineFeatures = [];
+    var pointFeatures = [];
+    var bounds = [];
+    var spotIndex = {};
+    (trips || []).forEach(function (trip) {
+      var prev = null;
+      (trip.spots || []).forEach(function (spot, idx) {
+        var coord = [Number(spot.lng), Number(spot.lat)];
+        bounds.push([Number(spot.lat), Number(spot.lng)]);
+        var mode = modeOf(spot.mode);
+        if (prev) {
+          lineFeatures.push({
+            type: 'Feature',
+            properties: { color: mode.color },
+            geometry: { type: 'LineString', coordinates: [prev, coord] }
+          });
+        }
+        pointFeatures.push({
+          type: 'Feature',
+          properties: { id: spot.id, color: mode.color, num: String(idx + 1) },
+          geometry: { type: 'Point', coordinates: coord }
+        });
+        spotIndex[spot.id] = spot;
+        prev = coord;
+      });
+    });
+    if (!map.getSource('lstm-lines')) {
+      map.addSource('lstm-lines', { type: 'geojson', data: { type: 'FeatureCollection', features: lineFeatures } });
+      map.addLayer({
+        id: 'lstm-lines',
+        type: 'line',
+        source: 'lstm-lines',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-opacity': 0.9 }
+      });
+    }
+    if (!map.getSource('lstm-points')) {
+      map.addSource('lstm-points', { type: 'geojson', data: { type: 'FeatureCollection', features: pointFeatures } });
+      map.addLayer({
+        id: 'lstm-points',
+        type: 'circle',
+        source: 'lstm-points',
+        paint: {
+          'circle-radius': 7,
+          'circle-color': ['get', 'color'],
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2.5
+        }
+      });
+      if (opts.order) {
+        map.addLayer({
+          id: 'lstm-nums',
+          type: 'symbol',
+          source: 'lstm-points',
+          layout: {
+            'text-field': ['get', 'num'],
+            'text-font': ['Noto Sans Bold'],
+            'text-size': 10,
+            'text-allow-overlap': true
+          },
+          paint: { 'text-color': '#ffffff' }
+        });
+      }
+    }
+    map.__lstmSpots = spotIndex;
+    return bounds;
+  }
+
+  function fallbackStyle() {
+    return {
+      version: 8,
+      projection: { type: 'globe' },
+      sky: { 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 2, 0] },
+      sources: {
+        esri: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          maxzoom: 16,
+          attribution: 'Tiles &copy; Esri'
+        },
+        esriRef: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          maxzoom: 16
+        }
+      },
+      layers: [
+        { id: 'fallback-bg', type: 'background', paint: { 'background-color': '#aadaff' } },
+        { id: 'fallback-base', type: 'raster', source: 'esri' },
+        { id: 'fallback-ref', type: 'raster', source: 'esriRef' }
+      ]
+    };
+  }
+
+  function createMap(el, env, onFallback) {
+    var map = new maplibregl.Map({
+      container: el,
+      style: env.asset + 'vendor/travel-style.json',
+      center: [10, 25],
+      zoom: 1.8,
+      attributionControl: true
+    });
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+    var switched = false;
+    var srcErrors = 0;
+    function switchFallback() {
+      if (switched) return;
+      switched = true;
+      try { map.setStyle(fallbackStyle()); } catch (e) { return; }
+      if (onFallback) {
+        map.once('style.load', function () { try { onFallback(); } catch (e) {} });
+      }
+    }
+    map.on('style.load', function () {
+      try { map.setProjection({ type: 'globe' }); } catch (e) {}
+      try { map.resize(); } catch (e) {}
+    });
+    var tilesOk = false;
+    map.on('sourcedata', function (e) {
+      if (e && e.sourceId === 'openmaptiles' && e.tile) tilesOk = true;
+    });
+    map.on('error', function (e) {
+      if (switched) return;
+      if (e && e.sourceId === 'openmaptiles') {
+        srcErrors++;
+        if (!tilesOk || srcErrors >= 3) switchFallback();
+      }
+    });
+    setTimeout(function () {
+      if (switched) return;
+      if (!tilesOk) switchFallback();
+    }, 8000);
+    if (window.ResizeObserver) {
+      try {
+        var ro = new ResizeObserver(function () { try { map.resize(); } catch (e) {} });
+        ro.observe(el);
+        map.__lstmRo = ro;
+      } catch (e) {}
+    }
+    return map;
+  }
+
+  function fitBoundsWithChrome(env, map, bounds, kind, maxZoom) {
+    if (!map || !bounds || !bounds.length) return;
+    var lats = [];
+    var lngs = [];
+    bounds.forEach(function (b) {
+      lats.push(Number(b[0]));
+      lngs.push(Number(b[1]));
+    });
+    var sw = [Math.min.apply(null, lngs), Math.min.apply(null, lats)];
+    var ne = [Math.max.apply(null, lngs), Math.max.apply(null, lats)];
+    var pad;
+    if (env.mobile) {
+      pad = 30;
+    } else if (kind === 'manage') {
+      pad = { top: 70, bottom: 70, left: 330, right: 430 };
+    } else if (kind === 'spot') {
+      pad = { top: 100, bottom: 80, left: 80, right: 790 };
+    } else if (kind === 'user' || kind === 'group') {
+      pad = { top: 110, bottom: 60, left: 60, right: 400 };
+    } else {
+      pad = { top: 130, bottom: 60, left: 60, right: 400 };
+    }
+    try {
+      map.fitBounds([sw, ne], { padding: pad, maxZoom: maxZoom || 8, duration: 800 });
+    } catch (e) {}
+  }
+
+  function photoRowHtml(spot) {
+    var photos = spot.photos || [];
+    if (!photos.length) return '';
+    var shown = photos.slice(0, 2);
+    var rest = photos.length - shown.length;
+    return '<div class="lstm-photo-row">' + shown.map(function (p, i) {
+      var more = (i === shown.length - 1 && rest > 0) ? '<span class="lstm-photo-more">+' + rest + '</span>' : '';
+      return '<button type="button" class="lstm-photo-thumb" data-action="view-photo" data-url="' + esc(p.url) + '" data-caption="' + esc(p.caption || '') + '">' +
+        '<img src="' + esc(p.thumb_url || p.url) + '" alt="" loading="lazy">' + more + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function photoEditRowHtml(spot) {
+    var photos = spot.photos || [];
+    if (!photos.length) return '';
+    return '<div class="lstm-photo-edit-row">' + photos.map(function (p) {
+      return '<div class="lstm-photo-edit">' +
+        '<button type="button" class="lstm-photo-thumb lstm-photo-thumb-sm" data-action="view-photo" data-url="' + esc(p.url) + '" data-caption="' + esc(p.caption || '') + '"><img src="' + esc(p.thumb_url || p.url) + '" alt="" loading="lazy"></button>' +
+        '<button type="button" class="lstm-photo-del" data-action="delete-photo" data-id="' + p.id + '" title="删除照片">×</button>' +
+        '<button type="button" class="lstm-photo-cap" data-action="edit-caption" data-id="' + p.id + '" data-caption="' + esc(p.caption || '') + '">' + (p.caption ? esc(p.caption) : '＋说明') + '</button>' +
+        '</div>';
+    }).join('') + '</div>';
+  }
+
+  function commentsHtml(spot, open, opts) {
+    var comments = spot.comments || [];
+    var list = comments.map(function (c) {
+      var canDel = opts.isLogin && (opts.myId === c.user_id || opts.myId === opts.ownerId);
+      return '<div class="lstm-comment" data-comment-id="' + c.id + '">' +
+        '<img class="lstm-comment-avatar" src="' + esc(c.avatar_url) + '" alt="">' +
+        '<div class="lstm-comment-main">' +
+        '<div class="lstm-comment-head"><strong>' + esc(c.nickname || '用户') + '</strong><span>' + esc(fmtTime(c.created_at)) + '</span>' +
+        (canDel ? '<button type="button" class="lstm-comment-del" data-action="delete-comment" data-id="' + c.id + '">删除</button>' : '') +
+        '</div><div class="lstm-comment-body">' + esc(c.body) + '</div></div></div>';
+    }).join('');
+    var form = opts.isLogin
+      ? '<div class="lstm-comment-form"><input type="text" data-comment-input maxlength="500" placeholder="写评论…"><button type="button" class="lstm-btn lstm-btn-primary lstm-btn-sm" data-action="send-comment" data-id="' + spot.id + '">发送</button></div>'
+      : '<button type="button" class="lstm-link-btn" data-action="login">登录后评论</button>';
+    return '<div class="lstm-comments' + (open ? ' is-open' : '') + '" data-comments="' + spot.id + '">' +
+      (list || '<div class="lstm-comments-empty">还没有评论</div>') + form + '</div>';
+  }
+
+  function spotTimelineHtml(spot, distKm, opts) {
+    var mode = modeOf(spot.mode);
+    var comments = spot.comments || [];
+    var open = !!(opts.openComments && opts.openComments[spot.id]);
+    return '<div class="lstm-spot-item" data-spot-card="' + spot.id + '">' +
+      '<div class="lstm-tl-rail"><span class="lstm-tl-dot" style="background:' + mode.color + '"></span></div>' +
+      '<div class="lstm-tl-body">' +
+      '<a class="lstm-spot-link" href="' + esc(fullPath('/travel/spot/' + spot.id)) + '" data-nav="/travel/spot/' + spot.id + '">' +
+      '<div class="lstm-spot-row">' +
+      '<span class="lstm-spot-name">' + esc(spot.name) + '</span>' +
+      '<span class="lstm-spot-date">' + esc(fmtDateCn(spot.visited_on)) + '</span>' +
+      '</div>' +
+      '<div class="lstm-spot-badges">' +
+      (distKm > 0 ? '<span class="lstm-dist">' + fmtKm(distKm) + '</span>' : '') +
+      '<span class="lstm-mode-badge"><i class="lstm-dot" style="background:' + mode.color + '"></i>' + esc(mode.label) + '</span>' +
+      '</div>' +
+      (spot.note ? '<div class="lstm-spot-note">' + esc(spot.note) + '</div>' : '') +
+      photoRowHtml(spot) +
+      '</a>' +
+      linksHtml(spot, false) +
+      '<button type="button" class="lstm-comment-toggle" data-action="toggle-comments" data-id="' + spot.id + '">评论 ' + comments.length + '</button>' +
+      commentsHtml(spot, open, opts) +
+      '</div></div>';
+  }
+
+  function countryGroupedSpotsHtml(spots, dist, opts) {
+    var groups = [];
+    var seen = {};
+    spots.forEach(function (spot) {
+      var key = spot.country_code ? (spot.country_code + '|' + (spot.country || '')) : '';
+      if (!seen[key]) {
+        seen[key] = { country: spot.country || '', code: spot.country_code || '', list: [] };
+        groups.push(seen[key]);
+      }
+      seen[key].list.push(spot);
+    });
+    return groups.map(function (g) {
+      var head = '';
+      if (g.country) {
+        head = '<div class="lstm-country-head">' + (flagEmoji(g.code) ? '<span class="lstm-flag">' + flagEmoji(g.code) + '</span>' : '') + '<span>' + esc(g.country) + '</span></div>';
+      }
+      return head + g.list.map(function (spot) {
+        return spotTimelineHtml(spot, dist[spot.id] || 0, opts);
+      }).join('');
+    }).join('');
+  }
+
+  function spotsEditableHtml(spots) {
+    if (!spots || !spots.length) {
+      return '<div class="lstm-empty-inline">还没有点位。在地图上点一下，或者搜索地点开始添加。</div>';
+    }
+    return spots.map(function (spot, idx) {
+      var mode = modeOf(spot.mode);
+      return '<div class="lstm-edit-spot" data-spot-card="' + spot.id + '">' +
+        '<div class="lstm-edit-spot-head">' +
+        '<div class="lstm-edit-spot-title"><span class="lstm-spot-index" style="background:' + mode.color + '">' + (idx + 1) + '</span><strong>' + esc(spot.name) + '</strong></div>' +
+        '<div class="lstm-edit-spot-btns">' +
+        '<button type="button" class="lstm-btn lstm-btn-sm" data-action="edit-spot" data-id="' + spot.id + '">编辑</button>' +
+        '<label class="lstm-btn lstm-btn-sm lstm-upload-btn">传照片<input type="file" accept="image/*" multiple data-action="upload-photo" data-spot-id="' + spot.id + '"></label>' +
+        '<button type="button" class="lstm-btn lstm-btn-sm lstm-btn-danger" data-action="delete-spot" data-id="' + spot.id + '">删除</button>' +
+        '</div></div>' +
+        '<div class="lstm-spot-badges"><span class="lstm-spot-date">' + esc(fmtDateCn(spot.visited_on) || '未填日期') + '</span>' +
+        '<span class="lstm-mode-badge"><i class="lstm-dot" style="background:' + mode.color + '"></i>' + esc(mode.label) + '</span></div>' +
+        (spot.note ? '<div class="lstm-spot-note">' + esc(spot.note) + '</div>' : '') +
+        photoEditRowHtml(spot) +
+        linksHtml(spot, true) +
+        '<div class="lstm-link-form">' +
+        '<select data-link-kind><option value="article">文章</option><option value="video">视频</option><option value="link">链接</option></select>' +
+        '<input type="text" data-link-title maxlength="100" placeholder="标题">' +
+        '<input type="text" data-link-url maxlength="500" placeholder="https://...">' +
+        '<button type="button" class="lstm-btn lstm-btn-sm" data-action="add-link" data-spot-id="' + spot.id + '">添加</button>' +
+        '</div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function errorHtml(msg) {
+    return '<div class="lstm-error">' + esc(msg || '加载失败') + '</div>';
+  }
+
+  function brandHtml() {
+    return '<a class="lstm-brand" href="' + esc(fullPath('/')) + '" data-nav="/">旅行地图 · LightSNS</a>';
+  }
+
+  function getPwToken(uid) {
+    try { return window.localStorage.getItem('lstm_pw_' + uid) || ''; } catch (e) { return ''; }
+  }
+
+  function setPwToken(uid, token) {
+    try {
+      if (token) window.localStorage.setItem('lstm_pw_' + uid, token);
+      else window.localStorage.removeItem('lstm_pw_' + uid);
+    } catch (e) {}
+  }
+
+  function attachIcon(kind) {
+    if (kind === 'video') return '▶';
+    if (kind === 'article') return '📄';
+    return '🔗';
+  }
+
+  function linksHtml(spot, editable) {
+    var links = spot.links || [];
+    if (!links.length && !editable) return '';
+    var rows = links.map(function (l) {
+      return '<span class="lstm-attach-item">' +
+        '<a class="lstm-attach" href="' + esc(l.url) + '" target="_blank" rel="noopener">' +
+        '<span class="lstm-attach-icon">' + attachIcon(l.kind) + '</span>' + esc(l.title) + '</a>' +
+        (editable ? '<button type="button" class="lstm-attach-del" data-action="delete-link" data-id="' + l.id + '" title="删除">×</button>' : '') +
+        '</span>';
+    }).join('');
+    return '<div class="lstm-attach-row">' + rows + '</div>';
+  }
+
+  function photoGalleryHtml(spot) {
+    var photos = spot.photos || [];
+    if (!photos.length) return '';
+    return '<div class="lstm-photo-row">' + photos.map(function (p) {
+      return '<button type="button" class="lstm-photo-thumb" data-action="view-photo" data-url="' + esc(p.url) + '" data-caption="' + esc(p.caption || '') + '"><img src="' + esc(p.thumb_url || p.url) + '" alt="" loading="lazy"></button>';
+    }).join('') + '</div>';
+  }
+
+  function renderGate(env, root, launcher, uid, onUnlocked) {
+    root.classList.remove('lstm-full');
+    root.classList.add('lstm-doc');
+    launcher.overlays.innerHTML = '';
+    launcher.doc.innerHTML = '<div class="lstm-gate-wrap"><div class="lstm-card lstm-gate">' +
+      '<div class="lstm-gate-lock">🔒</div>' +
+      '<h1>这张旅行地图需要访问密码</h1>' +
+      '<p>请输入主人设置的访问密码</p>' +
+      '<div class="lstm-gate-form"><input type="password" data-gate-input placeholder="访问密码" maxlength="60">' +
+      '<button type="button" class="lstm-btn lstm-btn-primary" data-action="gate-unlock">进入</button></div>' +
+      '<div class="lstm-gate-msg" data-gate-msg></div>' +
+      '</div></div>';
+    function submit() {
+      var inp = root.querySelector('[data-gate-input]');
+      var msg = root.querySelector('[data-gate-msg]');
+      var pw = inp ? String(inp.value || '') : '';
+      if (!pw) { if (msg) msg.textContent = '请输入访问密码'; return; }
+      api(env, 'unlock', { uid: String(uid), password: pw }).then(function (res) {
+        setPwToken(uid, res.token || '');
+        onUnlocked();
+      }).catch(function (err) {
+        if (msg) msg.textContent = err.message;
+      });
+    }
+    launcher.setHandler({
+      click: function (e, el) {
+        if (el && el.getAttribute('data-action') === 'gate-unlock') submit();
+      },
+      keydown: function (e, el) {
+        if (e.key === 'Enter' && el && el.matches && el.matches('[data-gate-input]')) {
+          e.preventDefault();
+          submit();
+        }
+      }
+    });
+    var inp = root.querySelector('[data-gate-input]');
+    if (inp) inp.focus();
+  }
+
+  function renderHome(env, root, launcher) {
+    return api(env, 'directory', {}).then(function (data) {
+      var users = data.users || [];
+      var actions = '<div class="lstm-actions">';
+      if (data.is_login) {
+        actions += '<a class="lstm-btn lstm-btn-primary" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理我的旅行地图</a>';
+        actions += '<a class="lstm-btn" href="' + esc(fullPath('/travel/u/' + data.my_user_id)) + '" data-nav="/travel/u/' + data.my_user_id + '">我的地图</a>';
+      } else {
+        actions += '<button type="button" class="lstm-btn lstm-btn-primary" data-action="login">登录后建我的旅行地图</button>';
+      }
+      actions += '</div>';
+      var html = '<div class="lstm-doc-wrap">' +
+        '<div class="lstm-doc-hero"><div><h1>旅行地图</h1><p>把每次行程画在地图上：路线、途经点与照片，记录你的旅行足迹。</p></div>' + actions + '</div>';
+      if (!users.length) {
+        html += '<div class="lstm-empty">还没有人创建旅行地图</div>';
+      } else {
+        html += '<div class="lstm-user-grid">' + users.map(function (u) {
+          var link = '/travel/u/' + u.user_id;
+          return '<a class="lstm-user-card" href="' + esc(fullPath(link)) + '" data-nav="' + link + '">' +
+            '<img class="lstm-avatar" src="' + esc(u.avatar_url) + '" alt="">' +
+            '<span class="lstm-user-info"><span class="lstm-user-name">' + esc(u.nickname) + ' 的旅行地图</span>' +
+            '<span class="lstm-user-meta">' + u.trip_count + ' 条行程 · ' + u.spot_count + ' 个点位</span></span>' +
+            '<span class="lstm-arrow">→</span></a>';
+        }).join('') + '</div>';
+      }
+      html += '</div>';
+      launcher.doc.innerHTML = html;
+      launcher.setTitle('旅行地图 - ' + launcher.siteName());
+    });
+  }
+
+  function renderUserMap(env, root, uid, launcher, opts) {
+    opts = opts || {};
+    var about = !!opts.about;
+    return api(env, 'user_map', { uid: String(uid), pw: getPwToken(uid) }).then(function (data) {
+      if (data.locked) {
+        renderGate(env, root, launcher, uid, function () { launcher.reload(); });
+        return;
+      }
+      var trips = data.trips || [];
+      var groups = data.groups || [];
+      var user = data.user || {};
+      var allModes = [];
+      var totalSpots = 0;
+      var statsById = {};
+      trips.forEach(function (t) {
+        totalSpots += t.spots.length;
+        statsById[t.id] = tripStats(t);
+        tripModes(t).forEach(function (m) {
+          if (allModes.indexOf(m) < 0) allModes.push(m);
+        });
+      });
+      var bio = user.description ? esc(user.description) : '把每次行程画在地图上：路线、途经点与照片。';
+
+      var headerHtml;
+      if (about) {
+        headerHtml = '<div class="lstm-card lstm-profile-about">' +
+          '<div class="lstm-profile-about-head">' +
+          '<img class="lstm-avatar-lg" src="' + esc(user.avatar_url || '') + '" alt="">' +
+          '<div><h1>' + esc(user.nickname || '旅行者') + '</h1>' +
+          '<div class="lstm-profile-sub">' + trips.length + ' 条行程 · ' + totalSpots + ' 个点位</div></div>' +
+          '</div>' +
+          '<p class="lstm-bio lstm-bio-full">' + bio + '</p>' +
+          modeLegendHtml(allModes) +
+          '<div class="lstm-actions">' +
+          (data.is_self
+            ? '<a class="lstm-btn lstm-btn-primary" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理我的旅行地图</a>'
+            : (!data.is_login ? '<button type="button" class="lstm-btn" data-action="login">我也要建旅行地图</button>' : '')) +
+          '<a class="lstm-btn" href="' + esc(fullPath('/travel/u/' + uid)) + '" data-nav="/travel/u/' + uid + '">查看地图</a>' +
+          '</div></div>';
+      } else {
+        headerHtml = '<a class="lstm-card lstm-head-card lstm-profile-card" href="' + esc(fullPath('/travel/u/' + uid + '/about')) + '" data-nav="/travel/u/' + uid + '/about">' +
+          '<span class="lstm-head-back is-hidden">‹</span>' +
+          '<img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt="">' +
+          '<span class="lstm-head-text">' +
+          '<span class="lstm-head-title">' + esc(user.nickname || '旅行者') + '</span>' +
+          '<span class="lstm-head-sub">' + bio + '</span>' +
+          '</span></a>';
+      }
+
+      var html = headerHtml +
+        '<aside class="lstm-card lstm-sidebar">' +
+        '<div class="lstm-sidebar-head"><span class="lstm-caps">' + trips.length + ' 条行程</span>' +
+        '<span class="lstm-sidebar-actions">' +
+        (data.is_self ? '<a class="lstm-sort" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理</a>' : '') +
+        (trips.length > 1 ? '<button type="button" class="lstm-sort" data-action="sort-trips">最新</button>' : '') +
+        '</span></div>' +
+        '<div class="lstm-sidebar-list" data-trip-list></div>' +
+        '</aside>' +
+        brandHtml();
+      launcher.overlays.innerHTML = html;
+      launcher.setTitle((user.nickname || '旅行者') + ' 的旅行地图 - ' + launcher.siteName());
+
+      var sortDesc = true;
+      var groupIds = {};
+      groups.forEach(function (g) { groupIds[g.id] = true; });
+      function sortedTrips(list) {
+        return list.slice().sort(function (a, b) {
+          var da = a.start_date || '';
+          var db = b.start_date || '';
+          if (da !== db) return sortDesc ? (da < db ? 1 : -1) : (da < db ? -1 : 1);
+          return sortDesc ? (b.id - a.id) : (a.id - b.id);
+        });
+      }
+      function groupTrips(gid) {
+        return sortedTrips(trips.filter(function (t) { return Number(t.group_id || 0) === gid; }));
+      }
+      var listEl = root.querySelector('[data-trip-list]');
+      function bindHover(scope) {
+        Array.prototype.forEach.call(scope.querySelectorAll('.lstm-trip-item[data-trip-id]'), function (el) {
+          var tid = parseInt(el.getAttribute('data-trip-id'), 10);
+          el.addEventListener('mouseenter', function () { fitTrip(tid); });
+          el.addEventListener('mouseleave', function () {
+            fitBoundsWithChrome(env, map, allBounds, 'user', 7);
+          });
+        });
+        Array.prototype.forEach.call(scope.querySelectorAll('.lstm-group-item[data-group-id]'), function (el) {
+          var gid = parseInt(el.getAttribute('data-group-id'), 10);
+          el.addEventListener('mouseenter', function () {
+            var b = [];
+            groupTrips(gid).forEach(function (t) { (t.spots || []).forEach(function (s) { b.push([Number(s.lat), Number(s.lng)]); }); });
+            if (b.length) fitBoundsWithChrome(env, map, b, 'user', 7);
+          });
+          el.addEventListener('mouseleave', function () {
+            fitBoundsWithChrome(env, map, allBounds, 'user', 7);
+          });
+        });
+      }
+      function renderTripList() {
+        if (!listEl) return;
+        var out = '';
+        var ungrouped = sortedTrips(trips.filter(function (t) { return !groupIds[Number(t.group_id || 0)]; }));
+        out += ungrouped.map(function (t) { return tripItemHtml(t, statsById[t.id], false); }).join('');
+        groups.forEach(function (g) {
+          out += groupItemHtml(g, groupTrips(g.id));
+        });
+        if (!out) out = '<div class="lstm-sidebar-empty">还没有行程' + (data.is_self ? '，去「管理我的旅行地图」新建一条吧。' : '。') + '</div>';
+        listEl.innerHTML = out;
+        bindHover(listEl);
+      }
+
+      var map = null;
+      var allBounds = [];
+      function fitTrip(tripId) {
+        for (var i = 0; i < trips.length; i++) {
+          if (trips[i].id === tripId) {
+            var b = [];
+            (trips[i].spots || []).forEach(function (s) { b.push([Number(s.lat), Number(s.lng)]); });
+            if (b.length) fitBoundsWithChrome(env, map, b, 'user', 8);
+            return;
+          }
+        }
+      }
+
+      map = launcher.getMap();
+      if (map && trips.length) {
+        launcher.whenMap(function () {
+          launcher.clearMap();
+          allBounds = drawTrips(map, trips, {});
+          fitBoundsWithChrome(env, map, allBounds, 'user', 7);
+        });
+      }
+      renderTripList();
+      launcher.setHandler({
+        click: function (e, el) {
+          if (!el) return;
+          if (el.getAttribute('data-action') === 'sort-trips') {
+            sortDesc = !sortDesc;
+            el.textContent = sortDesc ? '最新' : '最早';
+            renderTripList();
+          }
+        }
+      });
+    });
+  }
+
+  function renderGroup(env, root, id, launcher) {
+    return Promise.all([
+      api(env, 'group_detail', { id: String(id), pw: '' }),
+      api(env, 'bootstrap', {})
+    ]).then(function (results) {
+      var data = results[0];
+      var boot = results[1];
+      if (data.locked) {
+        var uid = (data.user && data.user.user_id) || 0;
+        var token = uid ? getPwToken(uid) : '';
+        if (token) {
+          return api(env, 'group_detail', { id: String(id), pw: token }).then(function (d2) {
+            if (d2.locked) {
+              renderGate(env, root, launcher, uid, function () { renderGroup(env, root, id, launcher); });
+              return;
+            }
+            finish(d2, boot);
+          });
+        }
+        renderGate(env, root, launcher, uid, function () { renderGroup(env, root, id, launcher); });
+        return;
+      }
+      finish(data, boot);
+    });
+
+    function finish(data, boot) {
+      var group = data.group || {};
+      var trips = data.trips || [];
+      var user = data.user || {};
+      var statsById = {};
+      trips.forEach(function (t) { statsById[t.id] = tripStats(t); });
+      var html = '<div class="lstm-card lstm-head-card lstm-trip-card">' +
+        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/u/' + user.user_id)) + '" data-nav="/travel/u/' + user.user_id + '" title="返回旅行地图">‹</a>' +
+        '<img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt="">' +
+        '<span class="lstm-head-text"><span class="lstm-head-title">' + esc(group.name) + '</span>' +
+        '<span class="lstm-head-sub">' + trips.length + ' 条行程</span></span>' +
+        '</div>' +
+        '<aside class="lstm-card lstm-sidebar">' +
+        '<div class="lstm-sidebar-head"><span class="lstm-caps">' + trips.length + ' 条行程</span>' +
+        (trips.length > 1 ? '<button type="button" class="lstm-sort" data-action="sort-trips">最新</button>' : '') + '</div>' +
+        '<div class="lstm-sidebar-list" data-trip-list></div>' +
+        '</aside>' +
+        brandHtml();
+      launcher.overlays.innerHTML = html;
+      launcher.setTitle((group.name || '分组') + ' - ' + (user.nickname || '旅行者') + ' 的旅行地图');
+      var listEl = root.querySelector('[data-trip-list]');
+      var sortDesc = true;
+      var map = null;
+      var allBounds = [];
+      function renderList() {
+        var list = trips.slice().sort(function (a, b) {
+          var da = a.start_date || '', db = b.start_date || '';
+          if (da !== db) return sortDesc ? (da < db ? 1 : -1) : (da < db ? -1 : 1);
+          return sortDesc ? (b.id - a.id) : (a.id - b.id);
+        });
+        listEl.innerHTML = list.length
+          ? list.map(function (t) { return tripItemHtml(t, statsById[t.id], false); }).join('')
+          : '<div class="lstm-sidebar-empty">这个分组里还没有行程。</div>';
+        Array.prototype.forEach.call(listEl.querySelectorAll('.lstm-trip-item[data-trip-id]'), function (el) {
+          var tid = parseInt(el.getAttribute('data-trip-id'), 10);
+          el.addEventListener('mouseenter', function () {
+            for (var i = 0; i < trips.length; i++) {
+              if (trips[i].id === tid) {
+                var b = [];
+                (trips[i].spots || []).forEach(function (s) { b.push([Number(s.lat), Number(s.lng)]); });
+                if (b.length) fitBoundsWithChrome(env, map, b, 'group', 8);
+                return;
+              }
+            }
+          });
+          el.addEventListener('mouseleave', function () { fitBoundsWithChrome(env, map, allBounds, 'group', 7); });
+        });
+      }
+      map = launcher.getMap();
+      if (map && trips.length) {
+        launcher.whenMap(function () {
+          launcher.clearMap();
+          allBounds = drawTrips(map, trips, {});
+          fitBoundsWithChrome(env, map, allBounds, 'group', 7);
+        });
+      }
+      renderList();
+      launcher.setHandler({
+        click: function (e, el) {
+          if (el && el.getAttribute('data-action') === 'sort-trips') {
+            sortDesc = !sortDesc;
+            el.textContent = sortDesc ? '最新' : '最早';
+            renderList();
+          }
+        }
+      });
+    }
+  }
+
+  function renderTrip(env, root, id, launcher) {
+    var state = {
+      trip: null,
+      user: {},
+      isLogin: false,
+      myId: 0,
+      isSelf: false,
+      siblings: [],
+      openComments: {},
+      sortDesc: true,
+      map: null,
+      markers: {}
+    };
+
+    function finishLoad(data, boot) {
+      state.trip = data.trip || {};
+      state.user = data.user || {};
+      state.isLogin = !!boot.is_login;
+      state.myId = boot.user_id || 0;
+      state.isSelf = !!data.is_self;
+      if (state.user.user_id) {
+        return api(env, 'user_map', { uid: String(state.user.user_id), pw: getPwToken(state.user.user_id) }).then(function (um) {
+          state.siblings = um.trips || [];
+          render();
+        }).catch(function () { render(); });
+      }
+      render();
+    }
+
+    function load() {
+      return Promise.all([
+        api(env, 'trip_detail', { id: String(id), pw: '' }),
+        api(env, 'bootstrap', {})
+      ]).then(function (results) {
+        var data = results[0];
+        var boot = results[1];
+        if (data.locked) {
+          var uid = (data.user && data.user.user_id) || 0;
+          var token = uid ? getPwToken(uid) : '';
+          if (token) {
+            return api(env, 'trip_detail', { id: String(id), pw: token }).then(function (d2) {
+              if (d2.locked) {
+                renderGate(env, root, launcher, uid, function () { load(); });
+                return;
+              }
+              return finishLoad(d2, boot);
+            });
+          }
+          renderGate(env, root, launcher, uid, function () { load(); });
+          return;
+        }
+        return finishLoad(data, boot);
+      });
+    }
+
+    function orderedSpots() {
+      var spots = (state.trip.spots || []).slice();
+      spots.sort(function (a, b) {
+        var da = a.visited_on || '';
+        var db = b.visited_on || '';
+        if (da !== db) return state.sortDesc ? (da < db ? 1 : -1) : (da < db ? -1 : 1);
+        return state.sortDesc ? (b.sort_order - a.sort_order) : (a.sort_order - b.sort_order);
+      });
+      return spots;
+    }
+
+    function distanceMap() {
+      var asc = (state.trip.spots || []).slice().sort(function (a, b) {
+        return (a.sort_order - b.sort_order) || (a.id - b.id);
+      });
+      var dist = {};
+      for (var i = 1; i < asc.length; i++) dist[asc[i].id] = haversine(asc[i - 1], asc[i]);
+      return dist;
+    }
+
+    function render() {
+      var trip = state.trip;
+      var user = state.user;
+      var stats = tripStats(trip);
+      var spots = orderedSpots();
+      var dist = distanceMap();
+      var idx = -1;
+      for (var i = 0; i < state.siblings.length; i++) {
+        if (state.siblings[i].id === trip.id) idx = i;
+      }
+      var prevTrip = idx > 0 ? state.siblings[idx - 1] : null;
+      var nextTrip = idx >= 0 && idx < state.siblings.length - 1 ? state.siblings[idx + 1] : null;
+
+      var metaBits = [esc(dateRangeText(trip))];
+      if (stats.days > 0) metaBits.push(stats.days + ' 天');
+      if (stats.km > 0) metaBits.push(fmtKm(stats.km));
+
+      var html = '<div class="lstm-card lstm-head-card lstm-trip-card">' +
+        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/u/' + user.user_id)) + '" data-nav="/travel/u/' + user.user_id + '" title="返回旅行地图">‹</a>' +
+        '<img class="lstm-head-avatar" src="' + esc(user.avatar_url || '') + '" alt="">' +
+        '<span class="lstm-head-text">' +
+        '<span class="lstm-head-title">' + esc(trip.title) + '</span>' +
+        '<span class="lstm-head-sub">' + metaBits.join(' • ') + '</span>' +
+        (trip.summary ? '<span class="lstm-head-desc">' + esc(trip.summary) + '</span>' : '') +
+        '</span>' +
+        '<span class="lstm-trip-nav">' +
+        '<button type="button" class="lstm-nav-btn" data-action="prev-trip"' + (prevTrip ? '' : ' disabled') + ' title="上一个行程">‹</button>' +
+        '<button type="button" class="lstm-nav-btn" data-action="next-trip"' + (nextTrip ? '' : ' disabled') + ' title="下一个行程">›</button>' +
+        '</span></div>' +
+        '<aside class="lstm-card lstm-sidebar">' +
+        '<div class="lstm-sidebar-head"><span class="lstm-caps">' + spots.length + ' 个点位</span>' +
+        '<span class="lstm-sidebar-actions">' +
+        (state.isSelf ? '<a class="lstm-sort" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理</a>' : '') +
+        '<button type="button" class="lstm-sort" data-action="sort-spots">' + (state.sortDesc ? '最新' : '最早') + '</button></span></div>' +
+        '<div class="lstm-sidebar-list lstm-timeline">' +
+        (spots.length ? countryGroupedSpotsHtml(spots, dist, {
+          isLogin: state.isLogin,
+          myId: state.myId,
+          ownerId: user.user_id,
+          openComments: state.openComments
+        }) : '<div class="lstm-sidebar-empty">这个行程还没有点位。</div>') +
+        '</div></aside>' +
+        brandHtml();
+      launcher.overlays.innerHTML = html;
+      launcher.setTitle(trip.title + ' - ' + (user.nickname || '旅行者') + ' 的旅行地图');
+
+      var map = launcher.getMap();
+      if (map) {
+        state.map = map;
+        launcher.whenMap(function () {
+          launcher.clearMap();
+          var bounds = drawTrips(map, [trip], {});
+          if (bounds.length) fitBoundsWithChrome(env, map, bounds, 'trip', 8);
+        });
+      }
+
+      launcher.setHandler({
+        click: function (e, el) {
+          if (!el) return;
+          var act = el.getAttribute('data-action');
+          if (act === 'sort-spots') {
+            state.sortDesc = !state.sortDesc;
+            render();
+            return;
+          }
+          if (act === 'focus-spot') {
+            var sid = parseInt(el.getAttribute('data-id'), 10);
+            var spot = null;
+            (trip.spots || []).forEach(function (s) { if (s.id === sid) spot = s; });
+            if (spot && state.map) {
+              try { state.map.flyTo({ center: [Number(spot.lng), Number(spot.lat)], zoom: Math.max(state.map.getZoom(), 7) }); } catch (e) {}
+              launcher.openSpotPopup(spot);
+            }
+            return;
+          }
+          if (act === 'toggle-comments') {
+            var sid2 = el.getAttribute('data-id');
+            var box = root.querySelector('.lstm-comments[data-comments="' + sid2 + '"]');
+            if (box) {
+              var open = !box.classList.contains('is-open');
+              box.classList.toggle('is-open', open);
+              state.openComments[sid2] = open;
+              if (open) {
+                var input = box.querySelector('[data-comment-input]');
+                if (input) input.focus();
+              }
+            }
+            return;
+          }
+          if (act === 'send-comment') {
+            var sid3 = el.getAttribute('data-id');
+            var box2 = root.querySelector('.lstm-comments[data-comments="' + sid3 + '"]');
+            var inp = box2 ? box2.querySelector('[data-comment-input]') : null;
+            var body = inp ? String(inp.value || '').trim() : '';
+            if (!body) { toast('请填写评论内容', 'error'); return; }
+            el.disabled = true;
+            api(env, 'comment_add', { spot_id: sid3, body: body, pw: getPwToken(state.user.user_id || 0) }).then(function () {
+              state.openComments[sid3] = true;
+              toast('评论已发布');
+              return load();
+            }).catch(function (err) {
+              el.disabled = false;
+              toast(err.message, 'error');
+            });
+            return;
+          }
+          if (act === 'delete-comment') {
+            if (!window.confirm('确定删除这条评论吗？')) return;
+            api(env, 'comment_delete', { id: el.getAttribute('data-id') }).then(function () {
+              toast('评论已删除');
+              return load();
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'prev-trip' && prevTrip) { navigate(env, '/travel/trip/' + prevTrip.id); return; }
+          if (act === 'next-trip' && nextTrip) { navigate(env, '/travel/trip/' + nextTrip.id); return; }
+        },
+        keydown: function (e, el) {
+          if (e.key !== 'Enter') return;
+          if (!el || !el.matches || !el.matches('[data-comment-input]')) return;
+          e.preventDefault();
+          var box = el.closest('.lstm-comments');
+          if (!box) return;
+          var sid = box.getAttribute('data-comments');
+          var btn = box.querySelector('[data-action="send-comment"]');
+          if (btn) btn.click();
+        }
+      });
+    }
+
+    return load();
+  }
+
+  function renderSpot(env, root, id, launcher) {
+    var state = { spot: {}, trip: {}, user: {}, prev: null, next: null, isLogin: false, myId: 0, isSelf: false, map: null, markers: {} };
+
+    function load() {
+      return Promise.all([
+        api(env, 'spot_detail', { id: String(id), pw: '' }),
+        api(env, 'bootstrap', {})
+      ]).then(function (results) {
+        var data = results[0];
+        var boot = results[1];
+        if (data.locked) {
+          var uid = (data.user && data.user.user_id) || 0;
+          var token = uid ? getPwToken(uid) : '';
+          if (token) {
+            return api(env, 'spot_detail', { id: String(id), pw: token }).then(function (d2) {
+              if (d2.locked) {
+                renderGate(env, root, launcher, uid, load);
+                return;
+              }
+              finish(d2, boot);
+            });
+          }
+          renderGate(env, root, launcher, uid, load);
+          return;
+        }
+        finish(data, boot);
+      });
+    }
+
+    function finish(data, boot) {
+      state.spot = data.spot || {};
+      state.trip = data.trip || {};
+      state.user = data.user || {};
+      state.prev = data.prev && data.prev.id ? data.prev : null;
+      state.next = data.next && data.next.id ? data.next : null;
+      state.isLogin = !!boot.is_login;
+      state.myId = boot.user_id || 0;
+      state.isSelf = !!data.is_self;
+      render();
+    }
+
+    function render() {
+      var spot = state.spot;
+      var trip = state.trip;
+      var user = state.user;
+      var spots = (trip.spots || []).slice().sort(function (a, b) {
+        return (a.sort_order - b.sort_order) || (a.id - b.id);
+      });
+      var distKm = 0;
+      var dayNo = 0;
+      for (var i = 0; i < spots.length; i++) {
+        if (spots[i].id === spot.id) {
+          if (i > 0) distKm = haversine(spots[i - 1], spots[i]);
+          if (trip.start_date && spot.visited_on) {
+            var s0 = new Date(trip.start_date + 'T00:00:00Z').getTime();
+            var s1 = new Date(spot.visited_on + 'T00:00:00Z').getTime();
+            if (!isNaN(s0) && !isNaN(s1) && s1 >= s0) dayNo = Math.round((s1 - s0) / 86400000) + 1;
+          }
+        }
+      }
+      var mode = modeOf(spot.mode);
+      var comments = spot.comments || [];
+      var photos = spot.photos || [];
+      var flag = spot.country_code ? flagEmoji(spot.country_code) : '';
+
+      var fields = [];
+      if (dayNo > 0) fields.push('<div class="lstm-field-cell"><span class="lstm-field-label">第几天</span><span class="lstm-field-value">第 ' + dayNo + ' 天</span></div>');
+      if (spot.visited_on) fields.push('<div class="lstm-field-cell"><span class="lstm-field-label">日期</span><span class="lstm-field-value">' + esc(fmtDateCn(spot.visited_on)) + '</span></div>');
+      if (distKm > 0) fields.push('<div class="lstm-field-cell"><span class="lstm-field-label">距离</span><span class="lstm-field-value">' + fmtKm(distKm) + '</span></div>');
+      fields.push('<div class="lstm-field-cell"><span class="lstm-field-label">交通方式</span><span class="lstm-field-value"><i class="lstm-dot" style="background:' + mode.color + '"></i> ' + esc(mode.label) + '</span></div>');
+
+      var photosHtml = '';
+      if (photos.length) {
+        photosHtml = '<div class="lstm-spot-section">' +
+          '<div class="lstm-spot-section-head"><span class="lstm-spot-section-title">照片' + (photos.length > 1 ? ' <span class="lstm-count-badge">+' + (photos.length - 1) + '</span>' : '') + '</span>' +
+          '<button type="button" class="lstm-link-btn" data-action="see-all-photos">查看全部</button></div>' +
+          '<div class="lstm-photo-row lstm-photo-row-lg">' + photos.map(function (p) {
+            return '<button type="button" class="lstm-photo-thumb lstm-photo-thumb-lg" data-action="view-photo" data-url="' + esc(p.url) + '" data-caption="' + esc(p.caption || '') + '"><img src="' + esc(p.thumb_url || p.url) + '" alt="" loading="lazy"></button>';
+          }).join('') + '</div></div>';
+      }
+
+      var html = '<aside class="lstm-card lstm-spot-panel">' +
+        '<div class="lstm-spot-panel-top">' +
+        '<a class="lstm-head-back" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-nav="/travel/trip/' + trip.id + '" title="返回行程">‹</a>' +
+        '<span class="lstm-spot-panel-crumb">' + esc(trip.title || '') + '</span>' +
+        '<span class="lstm-trip-nav">' +
+        '<button type="button" class="lstm-nav-btn" data-action="prev-spot"' + (state.prev ? '' : ' disabled') + ' title="上一个点位">‹</button>' +
+        '<button type="button" class="lstm-nav-btn" data-action="next-spot"' + (state.next ? '' : ' disabled') + ' title="下一个点位">›</button>' +
+        '</span></div>' +
+        '<h1>' + esc(spot.name) + '</h1>' +
+        (spot.country ? '<div class="lstm-spot-country">' + (flag ? '<span class="lstm-flag">' + flag + '</span>' : '') + esc(spot.country) + '</div>' : '') +
+        '<div class="lstm-field-grid">' + fields.join('') + '</div>' +
+        photosHtml +
+        (spot.note ? '<div class="lstm-spot-section"><div class="lstm-spot-section-head"><span class="lstm-spot-section-title">行程记录</span></div><p class="lstm-spot-desc">' + esc(spot.note) + '</p></div>' : '') +
+        linksHtml(spot, false) +
+        '<div class="lstm-spot-section lstm-spot-comments-section">' +
+        '<div class="lstm-spot-section-head"><span class="lstm-spot-section-title">评论 ' + comments.length + '</span></div>' +
+        commentsHtml(spot, true, { isLogin: state.isLogin, myId: state.myId, ownerId: user.user_id, openComments: {} }) +
+        '</div>' +
+        '<div class="lstm-spot-bottom-nav">' +
+        (state.prev ? '<a class="lstm-prev-next" href="' + esc(fullPath('/travel/spot/' + state.prev.id)) + '" data-nav="/travel/spot/' + state.prev.id + '"><span class="lstm-field-label">上一个点位</span><span>' + esc(state.prev.name) + '</span></a>' : '<span></span>') +
+        (state.next ? '<a class="lstm-prev-next is-next" href="' + esc(fullPath('/travel/spot/' + state.next.id)) + '" data-nav="/travel/spot/' + state.next.id + '"><span class="lstm-field-label">下一个点位</span><span>' + esc(state.next.name) + '</span></a>' : '<span></span>') +
+        '</div>' +
+        '</aside>' +
+        brandHtml();
+      launcher.overlays.innerHTML = html;
+      launcher.setTitle(spot.name + ' - ' + (user.nickname || '旅行者') + ' 的旅行地图');
+
+      var map = launcher.getMap();
+      if (map) {
+        state.map = map;
+        launcher.whenMap(function () {
+          launcher.clearMap();
+          drawTrips(map, [trip], {});
+          try { map.jumpTo({ center: [Number(spot.lng), Number(spot.lat)], zoom: 5.5 }); } catch (e) {}
+          launcher.openSpotPopup(spot);
+        });
+      }
+
+      launcher.setHandler({
+        click: function (e, el) {
+          if (!el) return;
+          var act = el.getAttribute('data-action');
+          if (act === 'see-all-photos') {
+            var items = photos.map(function (p) { return { url: p.url, caption: p.caption || '' }; });
+            if (items.length) launcher.openLightbox(items, 0);
+            return;
+          }
+          if (act === 'send-comment') {
+            var sid = el.getAttribute('data-id');
+            var box = root.querySelector('.lstm-comments[data-comments="' + sid + '"]');
+            var inp = box ? box.querySelector('[data-comment-input]') : null;
+            var body = inp ? String(inp.value || '').trim() : '';
+            if (!body) { toast('请填写评论内容', 'error'); return; }
+            el.disabled = true;
+            api(env, 'comment_add', { spot_id: sid, body: body, pw: getPwToken(user.user_id || 0) }).then(function () {
+              toast('评论已发布');
+              return load();
+            }).catch(function (err) {
+              el.disabled = false;
+              toast(err.message, 'error');
+            });
+            return;
+          }
+          if (act === 'delete-comment') {
+            if (!window.confirm('确定删除这条评论吗？')) return;
+            api(env, 'comment_delete', { id: el.getAttribute('data-id') }).then(function () {
+              toast('评论已删除');
+              return load();
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'prev-spot' && state.prev) { navigate(env, '/travel/spot/' + state.prev.id); return; }
+          if (act === 'next-spot' && state.next) { navigate(env, '/travel/spot/' + state.next.id); return; }
+        },
+        keydown: function (e, el) {
+          if (e.key !== 'Enter') return;
+          if (!el || !el.matches || !el.matches('[data-comment-input]')) return;
+          e.preventDefault();
+          var box = el.closest('.lstm-comments');
+          if (!box) return;
+          var btn = box.querySelector('[data-action="send-comment"]');
+          if (btn) btn.click();
+        }
+      });
+    }
+
+    return load();
+  }
+
+  function renderManage(env, root, launcher) {
+    var state = {
+      trips: [],
+      groups: [],
+      activeTripId: 0,
+      editingSpotId: 0,
+      pending: null,
+      pendingCountry: { country: '', country_code: '' },
+      map: null,
+      layer: null,
+      pendingMarker: null,
+      tripDraft: null,
+      meId: 0,
+      geoResults: [],
+      disposed: false
+    };
+
+    return api(env, 'bootstrap', {}).then(function (boot) {
+      if (!boot.is_login) {
+        root.classList.remove('lstm-full');
+        root.classList.add('lstm-doc');
+        launcher.overlays.innerHTML = '';
+        launcher.doc.innerHTML = '<div class="lstm-login-box lstm-card">' +
+          '<h1>管理我的旅行地图</h1><p>登录后才能编辑自己的旅行地图。</p>' +
+          '<button type="button" class="lstm-btn lstm-btn-primary" data-action="login">去登录</button></div>';
+        launcher.setHandler({});
+        return;
+      }
+      state.meId = boot.user_id;
+
+      function activeTrip() {
+        for (var i = 0; i < state.trips.length; i++) {
+          if (state.trips[i].id === state.activeTripId) return state.trips[i];
+        }
+        return null;
+      }
+
+      function destroyMap() {
+        if (state.map) {
+          try { state.map.remove(); } catch (e) {}
+          state.map = null;
+        }
+        state.layer = null;
+        state.pendingMarker = null;
+      }
+
+      function updateCoordText() {
+        var coord = root.querySelector('[data-coord]');
+        if (coord) {
+          coord.textContent = state.pending
+            ? ('已选位置：' + state.pending.lat.toFixed(4) + ', ' + state.pending.lng.toFixed(4))
+            : '还没有选位置：请在地图上点一下';
+        }
+      }
+
+      function setPendingMarker() {
+        if (!state.map || !state.pending) return;
+        var data = {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [state.pending.lng, state.pending.lat] },
+          properties: {}
+        };
+        var src = null;
+        try { src = state.map.getSource('lstm-pending'); } catch (e) {}
+        if (src) {
+          try { src.setData(data); } catch (e) {}
+          return;
+        }
+        try {
+          state.map.addSource('lstm-pending', { type: 'geojson', data: data });
+          state.map.addLayer({
+            id: 'lstm-pending',
+            type: 'circle',
+            source: 'lstm-pending',
+            paint: {
+              'circle-radius': 9,
+              'circle-color': '#ffffff',
+              'circle-stroke-color': '#0f172a',
+              'circle-stroke-width': 3
+            }
+          });
+        } catch (e) {}
+      }
+
+      function refresh(selectId, resetEditing) {
+        return api(env, 'my_map', {}).then(function (data) {
+          if (state.disposed) return;
+          state.trips = data.trips || [];
+          state.groups = data.groups || [];
+          if (selectId !== undefined && selectId !== null) {
+            state.activeTripId = selectId;
+            state.tripDraft = null;
+          }
+          var exists = false;
+          for (var i = 0; i < state.trips.length; i++) {
+            if (state.trips[i].id === state.activeTripId) exists = true;
+          }
+          if (!exists) state.activeTripId = state.trips.length ? state.trips[0].id : 0;
+          if (resetEditing) {
+            state.editingSpotId = 0;
+            state.pending = null;
+            state.pendingCountry = { country: '', country_code: '' };
+            state.geoResults = [];
+          }
+          render();
+        });
+      }
+
+      function modeOptions(selected) {
+        return MODE_ORDER.map(function (name) {
+          return '<option value="' + name + '"' + (name === selected ? ' selected' : '') + '>' + esc(MODES[name].label) + '</option>';
+        }).join('');
+      }
+
+      function render() {
+        if (state.map) {
+          launcher.clearMap();
+          state.pendingMarker = null;
+          state.layer = null;
+        }
+        var trip = activeTrip();
+        var draft = state.tripDraft || trip || { title: '', summary: '', start_date: '', end_date: '', group_id: 0 };
+        var tripsHtml = state.trips.map(function (t) {
+          var st = tripStats(t);
+          return '<button type="button" class="lstm-trip-item' + (t.id === state.activeTripId ? ' is-active' : '') + '" data-action="select-trip" data-id="' + t.id + '">' +
+            tripThumbHtml(t) +
+            '<span class="lstm-trip-body"><span class="lstm-trip-name">' + esc(t.title) + '</span>' +
+            '<span class="lstm-trip-date">' + esc(dateRangeText(t)) + '</span>' +
+            '<span class="lstm-trip-meta">' + t.spots.length + ' 个点位' + (st.km > 0 ? ' · ' + fmtKm(st.km) : '') + '</span></span>' +
+            '</button>';
+        }).join('');
+
+        var html = '<div class="lstm-card lstm-manage-trips">' +
+          '<div class="lstm-card-head"><span class="lstm-caps">我的行程</span>' +
+          '<button type="button" class="lstm-btn lstm-btn-primary lstm-btn-sm" data-action="new-trip">新建行程</button></div>' +
+          '<div class="lstm-sidebar-list">' + (tripsHtml || '<div class="lstm-sidebar-empty">还没有行程，点「新建行程」开始。</div>') + '</div>' +
+          '<div class="lstm-card-foot"><a href="' + esc(fullPath('/travel/u/' + state.meId)) + '" data-nav="/travel/u/' + state.meId + '">查看我的公开地图 →</a></div>' +
+          '</div>' +
+          '<aside class="lstm-card lstm-manage-panel">' +
+          '<section class="lstm-panel-section">' +
+          '<h2>' + (state.activeTripId ? '行程信息' : '新行程') + '</h2>' +
+          '<label class="lstm-field">标题<input type="text" name="trip_title" maxlength="80" value="' + esc(draft.title || '') + '" placeholder="如：环澳大利亚骑行"></label>' +
+          '<label class="lstm-field">分组<select name="trip_group"><option value="0">未分组</option>' +
+          state.groups.map(function (g) {
+            return '<option value="' + g.id + '"' + (Number(draft.group_id || 0) === g.id ? ' selected' : '') + '>' + esc(g.name) + '</option>';
+          }).join('') + '</select></label>' +
+          '<div class="lstm-field-row"><label class="lstm-field">开始日期<input type="date" name="trip_start" value="' + esc(draft.start_date || '') + '"></label>' +
+          '<label class="lstm-field">结束日期<input type="date" name="trip_end" value="' + esc(draft.end_date || '') + '"></label></div>' +
+          '<label class="lstm-field">简介<textarea name="trip_summary" rows="2" maxlength="2000" placeholder="这趟旅行的一句话说明">' + esc(draft.summary || '') + '</textarea></label>' +
+          '<div class="lstm-form-actions"><button type="button" class="lstm-btn lstm-btn-primary" data-action="save-trip">保存行程</button>' +
+          (state.activeTripId ? '<button type="button" class="lstm-btn lstm-btn-danger" data-action="delete-trip">删除行程</button>' : '') +
+          '</div></section>' +
+          '<section class="lstm-panel-section"><h2>行程分组</h2>' +
+          '<div class="lstm-geo-row"><input type="text" data-group-input maxlength="60" placeholder="如：欧洲骑行"><button type="button" class="lstm-btn lstm-btn-sm" data-action="group-add">添加分组</button></div>' +
+          (state.groups.length
+            ? '<div class="lstm-group-chips">' + state.groups.map(function (g) {
+                return '<span class="lstm-group-chip">' + esc(g.name) + '<button type="button" data-action="group-delete" data-id="' + g.id + '" title="删除分组">×</button></span>';
+              }).join('') + '</div>'
+            : '<p class="lstm-hint">还没有分组。分组可以把多条行程收进一个文件夹。</p>') +
+          '</section>';
+
+        if (state.activeTripId && trip) {
+          html += '<section class="lstm-panel-section">' +
+            '<h2 data-spot-form-title>' + (state.editingSpotId ? '编辑点位' : '添加点位') + '</h2>' +
+            '<div class="lstm-geo-row"><input type="text" data-geo-input placeholder="搜索地点，如：北京"><button type="button" class="lstm-btn lstm-btn-sm" data-action="geo-search">搜索</button></div>' +
+            '<div class="lstm-geo-results" data-geo-results></div>' +
+            '<p class="lstm-hint">也可以直接在地图上点一下，会自动识别地名</p>' +
+            '<label class="lstm-field">点位名称<input type="text" name="spot_name" maxlength="80" placeholder="如：墨尔本"></label>' +
+            '<div class="lstm-field-row"><label class="lstm-field">到达日期<input type="date" name="spot_date"></label>' +
+            '<label class="lstm-field">交通方式<select name="spot_mode">' + modeOptions('cycling') + '</select></label></div>' +
+            '<label class="lstm-field">备注<textarea name="spot_note" rows="2" maxlength="2000" placeholder="想写点什么"></textarea></label>' +
+            '<div class="lstm-coord" data-coord>还没有选位置：请在地图上点一下</div>' +
+            '<div class="lstm-form-actions"><button type="button" class="lstm-btn lstm-btn-primary" data-action="save-spot">保存点位</button>' +
+            '<button type="button" class="lstm-btn" data-action="reset-spot">清空</button></div>' +
+            '</section>' +
+            '<section class="lstm-panel-section">' +
+            '<h2>点位（' + trip.spots.length + '）</h2>' +
+            '<div class="lstm-edit-spots">' + spotsEditableHtml(trip.spots || []) + '</div>' +
+            '</section>';
+        }
+        html += '<section class="lstm-panel-section"><h2>访问密码</h2>' +
+          '<p class="lstm-hint">设置后，别人打开你的旅行地图要先输入密码；留空保存就是取消密码。</p>' +
+          '<div class="lstm-geo-row"><input type="password" data-pw-input maxlength="60" placeholder="至少 4 位"><button type="button" class="lstm-btn lstm-btn-sm" data-action="save-password">保存</button></div>' +
+          '</section>';
+        html += '</aside>' + brandHtml();
+        launcher.overlays.innerHTML = html;
+        launcher.setTitle('管理我的旅行地图 - ' + launcher.siteName());
+
+        var editMap = launcher.getMap();
+        if (editMap) {
+          state.map = editMap;
+          launcher.whenMap(function () {
+            launcher.clearMap();
+            if (state.activeTripId && trip) {
+              var bounds = drawTrips(editMap, [trip], { order: true });
+              if (bounds.length) fitBoundsWithChrome(env, editMap, bounds, 'manage', 8);
+              if (state.pending) setPendingMarker();
+              updateCoordText();
+              if (state.editingSpotId) fillSpotForm(trip);
+            }
+          });
+        }
+      }
+
+      function fillSpotForm(trip) {
+        var spot = null;
+        (trip.spots || []).forEach(function (s) {
+          if (s.id === state.editingSpotId) spot = s;
+        });
+        if (!spot) return;
+        var f = function (name) { return root.querySelector('[name="' + name + '"]'); };
+        if (f('spot_name')) f('spot_name').value = spot.name || '';
+        if (f('spot_date')) f('spot_date').value = spot.visited_on || '';
+        if (f('spot_mode')) f('spot_mode').value = spot.mode || 'cycling';
+        if (f('spot_note')) f('spot_note').value = spot.note || '';
+        state.pending = { lat: Number(spot.lat), lng: Number(spot.lng) };
+        state.pendingCountry = { country: spot.country || '', country_code: spot.country_code || '' };
+        if (state.map) {
+          setPendingMarker();
+          try { state.map.flyTo({ center: [state.pending.lng, state.pending.lat], zoom: Math.max(state.map.getZoom(), 5.5) }); } catch (e) {}
+        }
+        updateCoordText();
+        var title = root.querySelector('[data-spot-form-title]');
+        if (title) title.textContent = '编辑点位';
+      }
+
+      function formValue(name) {
+        var el = root.querySelector('[name="' + name + '"]');
+        return el ? String(el.value || '').trim() : '';
+      }
+
+      function renderGeoResults() {
+        var box = root.querySelector('[data-geo-results]');
+        if (!box) return;
+        if (!state.geoResults.length) {
+          box.innerHTML = '<div class="lstm-geo-tip">没有找到这个地点，换个名字试试</div>';
+          return;
+        }
+        box.innerHTML = state.geoResults.map(function (r, i) {
+          return '<button type="button" class="lstm-geo-item" data-action="geo-pick" data-index="' + i + '"><strong>' + esc(r.name) + '</strong><span>' + esc(r.display_name) + '</span></button>';
+        }).join('');
+      }
+
+      function doGeoSearch() {
+        var input = root.querySelector('[data-geo-input]');
+        var q = input ? String(input.value || '').trim() : '';
+        if (!q) { toast('请输入地点名称', 'error'); return; }
+        var box = root.querySelector('[data-geo-results]');
+        if (box) box.innerHTML = '<div class="lstm-geo-tip">正在搜索…</div>';
+        api(env, 'geocode', { q: q }).then(function (res) {
+          if (state.disposed) return;
+          state.geoResults = res.results || [];
+          renderGeoResults();
+        }).catch(function (err) {
+          if (box) box.innerHTML = '<div class="lstm-geo-tip">' + esc(err.message) + '</div>';
+        });
+      }
+
+      function pickGeo(index) {
+        var r = state.geoResults[index];
+        if (!r) return;
+        state.pending = { lat: r.lat, lng: r.lng };
+        state.pendingCountry = { country: r.country || '', country_code: r.country_code || '' };
+        state.geoResults = [];
+        var box = root.querySelector('[data-geo-results]');
+        if (box) box.innerHTML = '';
+        var nameInput = root.querySelector('[name="spot_name"]');
+        if (nameInput) nameInput.value = r.name || '';
+        updateCoordText();
+        if (state.map) {
+          try { state.map.flyTo({ center: [r.lng, r.lat], zoom: 11 }); } catch (e) {}
+          setPendingMarker();
+        }
+      }
+
+      function saveTrip() {
+        var payload = {
+          id: String(state.activeTripId || 0),
+          title: formValue('trip_title'),
+          start_date: formValue('trip_start'),
+          end_date: formValue('trip_end'),
+          summary: formValue('trip_summary'),
+          group_id: formValue('trip_group') || '0'
+        };
+        if (!payload.title) { toast('请填写行程标题', 'error'); return; }
+        api(env, 'trip_save', payload).then(function (res) {
+          toast('行程已保存');
+          refresh(res.id, true);
+        }).catch(function (err) { toast(err.message, 'error'); });
+      }
+
+      function saveSpot() {
+        if (!state.pending) { toast('请先在地图上点一下位置，或搜索地点', 'error'); return; }
+        var payload = {
+          id: String(state.editingSpotId || 0),
+          trip_id: String(state.activeTripId),
+          name: formValue('spot_name'),
+          visited_on: formValue('spot_date'),
+          mode: formValue('spot_mode') || 'cycling',
+          note: formValue('spot_note'),
+          country: state.pendingCountry.country || '',
+          country_code: state.pendingCountry.country_code || '',
+          lat: String(state.pending.lat),
+          lng: String(state.pending.lng)
+        };
+        if (!payload.name) { toast('请填写点位名称', 'error'); return; }
+        api(env, 'spot_save', payload).then(function () {
+          toast(state.editingSpotId ? '点位已保存' : '点位已添加');
+          refresh(state.activeTripId, true);
+        }).catch(function (err) { toast(err.message, 'error'); });
+      }
+
+      launcher.setHandler({
+        click: function (e, el) {
+          if (!el) return;
+          var act = el.getAttribute('data-action');
+          if (act === 'new-trip') {
+            state.activeTripId = 0;
+            state.editingSpotId = 0;
+            state.pending = null;
+            state.pendingCountry = { country: '', country_code: '' };
+            state.tripDraft = null;
+            state.geoResults = [];
+            render();
+            return;
+          }
+          if (act === 'select-trip') {
+            refresh(parseInt(el.getAttribute('data-id'), 10), true);
+            return;
+          }
+          if (act === 'save-trip') { saveTrip(); return; }
+          if (act === 'delete-trip') {
+            if (!window.confirm('确定删除这条行程吗？行程里的点位和照片也会一起删除。')) return;
+            api(env, 'trip_delete', { id: String(state.activeTripId) }).then(function () {
+              toast('行程已删除');
+              refresh(0, true);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'save-spot') { saveSpot(); return; }
+          if (act === 'reset-spot') {
+            state.editingSpotId = 0;
+            state.pending = null;
+            state.pendingCountry = { country: '', country_code: '' };
+            state.geoResults = [];
+            render();
+            return;
+          }
+          if (act === 'edit-spot') {
+            state.editingSpotId = parseInt(el.getAttribute('data-id'), 10);
+            state.geoResults = [];
+            render();
+            return;
+          }
+          if (act === 'delete-spot') {
+            if (!window.confirm('确定删除这个点位吗？点位上的照片也会一起删除。')) return;
+            api(env, 'spot_delete', { id: el.getAttribute('data-id') }).then(function () {
+              toast('点位已删除');
+              refresh(state.activeTripId, true);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'delete-photo') {
+            if (!window.confirm('确定删除这张照片吗？')) return;
+            api(env, 'photo_delete', { id: el.getAttribute('data-id') }).then(function () {
+              toast('照片已删除');
+              refresh(state.activeTripId, false);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'edit-caption') {
+            var pid = el.getAttribute('data-id');
+            var old = el.getAttribute('data-caption') || '';
+            var val = window.prompt('照片说明', old);
+            if (val === null) return;
+            api(env, 'photo_caption', { id: pid, caption: val }).then(function () {
+              toast('说明已保存');
+              refresh(state.activeTripId, false);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'geo-search') { doGeoSearch(); return; }
+          if (act === 'geo-pick') {
+            pickGeo(parseInt(el.getAttribute('data-index'), 10));
+            return;
+          }
+          if (act === 'group-add') {
+            var gi = root.querySelector('[data-group-input]');
+            var gname = gi ? String(gi.value || '').trim() : '';
+            if (!gname) { toast('请填写分组名称', 'error'); return; }
+            api(env, 'group_save', { name: gname }).then(function () {
+              toast('分组已创建');
+              refresh(state.activeTripId, false);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'group-delete') {
+            if (!window.confirm('确定删除这个分组吗？里面的行程会变成未分组。')) return;
+            api(env, 'group_delete', { id: el.getAttribute('data-id') }).then(function () {
+              toast('分组已删除');
+              refresh(state.activeTripId, false);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'add-link') {
+            var sid = el.getAttribute('data-spot-id');
+            var card = root.querySelector('.lstm-edit-spot[data-spot-card="' + sid + '"]');
+            if (!card) return;
+            var kindEl = card.querySelector('[data-link-kind]');
+            var titleEl = card.querySelector('[data-link-title]');
+            var urlEl = card.querySelector('[data-link-url]');
+            var lkind = kindEl ? kindEl.value : 'link';
+            var ltitle = titleEl ? String(titleEl.value || '').trim() : '';
+            var lurl = urlEl ? String(urlEl.value || '').trim() : '';
+            if (!ltitle) { toast('请填写标题', 'error'); return; }
+            if (!lurl) { toast('请填写链接地址', 'error'); return; }
+            api(env, 'link_add', { spot_id: sid, kind: lkind, title: ltitle, url: lurl }).then(function () {
+              toast('已添加');
+              refresh(state.activeTripId, false);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'delete-link') {
+            api(env, 'link_delete', { id: el.getAttribute('data-id') }).then(function () {
+              toast('已删除');
+              refresh(state.activeTripId, false);
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'save-password') {
+            var pi = root.querySelector('[data-pw-input]');
+            var pv = pi ? String(pi.value || '') : '';
+            api(env, 'password_set', { password: pv }).then(function (res) {
+              if (pi) pi.value = '';
+              toast(pv ? '访问密码已设置' : '已取消访问密码');
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+        },
+        change: function (e, el) {
+          if (el && el.name === 'trip_group') {
+            if (!state.tripDraft) {
+              var t0 = activeTrip() || {};
+              state.tripDraft = {
+                title: t0.title || '', summary: t0.summary || '',
+                start_date: t0.start_date || '', end_date: t0.end_date || '',
+                group_id: Number(t0.group_id || 0)
+              };
+            }
+            state.tripDraft.group_id = parseInt(el.value, 10) || 0;
+            return;
+          }
+          if (!el || el.getAttribute('data-action') !== 'upload-photo') return;
+          var spotId = el.getAttribute('data-spot-id');
+          var files = Array.prototype.slice.call(el.files || []);
+          if (!files.length) return;
+          var chain = Promise.resolve();
+          var okCount = 0;
+          var firstErr = null;
+          files.forEach(function (file) {
+            chain = chain.then(function () {
+              return uploadFile(env, 'photo_add', { spot_id: spotId, file: file }).then(function () {
+                okCount++;
+              }).catch(function (err) {
+                if (!firstErr) firstErr = err;
+              });
+            });
+          });
+          chain.then(function () {
+            el.value = '';
+            if (okCount) toast('已上传 ' + okCount + ' 张照片');
+            if (firstErr) toast(firstErr.message, 'error');
+            refresh(state.activeTripId, false);
+          });
+        },
+        input: function (e, el) {
+          if (!el || !el.name) return;
+          if (el.name.indexOf('trip_') === 0) {
+            if (!state.tripDraft) {
+              var t = activeTrip() || {};
+              state.tripDraft = {
+                title: t.title || '', summary: t.summary || '',
+                start_date: t.start_date || '', end_date: t.end_date || '',
+                group_id: Number(t.group_id || 0)
+              };
+            }
+            if (el.name === 'trip_title') state.tripDraft.title = el.value;
+            else if (el.name === 'trip_summary') state.tripDraft.summary = el.value;
+            else if (el.name === 'trip_start') state.tripDraft.start_date = el.value;
+            else if (el.name === 'trip_end') state.tripDraft.end_date = el.value;
+          }
+        },
+        keydown: function (e, el) {
+          if (e.key !== 'Enter') return;
+          if (el && el.matches && el.matches('[data-geo-input]')) {
+            e.preventDefault();
+            doGeoSearch();
+          }
+        },
+        mapClick: function (e) {
+          var lat = e.lngLat.lat;
+          var lng = e.lngLat.lng;
+          state.pending = { lat: lat, lng: lng };
+          state.pendingCountry = { country: '', country_code: '' };
+          setPendingMarker();
+          updateCoordText();
+          var nameInput = root.querySelector('[name="spot_name"]');
+          if (nameInput && !nameInput.value.trim() && !state.editingSpotId) {
+            nameInput.placeholder = '正在识别地名…';
+            api(env, 'reverse_geocode', { lat: String(lat), lng: String(lng) }).then(function (res) {
+              if (state.disposed) return;
+              if (state.pending && Math.abs(state.pending.lat - lat) < 1e-9 && Math.abs(state.pending.lng - lng) < 1e-9) {
+                state.pendingCountry = { country: res.country || '', country_code: res.country_code || '' };
+              }
+              var cur = root.querySelector('[name="spot_name"]');
+              if (cur && !cur.value.trim() && state.pending && Math.abs(state.pending.lat - lat) < 1e-9 && Math.abs(state.pending.lng - lng) < 1e-9) {
+                if (res.name) cur.value = res.name;
+              }
+              if (cur) cur.placeholder = '如：墨尔本';
+            }).catch(function () {
+              var cur = root.querySelector('[name="spot_name"]');
+              if (cur) cur.placeholder = '如：墨尔本';
+            });
+          }
+        }
+      });
+
+      return refresh(0, true);
+    });
+  }
+
+  function launch(env) {
+    var root = env.container;
+    var disposed = false;
+    var map = null;
+    var renderSeq = 0;
+    var handler = { click: null, change: null, input: null, keydown: null };
+    var lightboxEl = null;
+    var lightboxItems = [];
+    var lightboxIndex = 0;
+    var siteName = 'LightSNS';
+
+    root.classList.add('lstm-root');
+    if (env.mobile) root.classList.add('lstm--mobile');
+    if (!env.mobile) loadCss(env.asset + 'module.css');
+    root.innerHTML = '<div data-doc></div>' +
+      '<div class="lstm-stage" data-stage>' +
+      '<div class="lstm-map" data-lstm-map></div>' +
+      '<div class="lstm-overlays" data-overlays></div>' +
+      '</div>';
+
+    var docEl = root.querySelector('[data-doc]');
+    var overlaysEl = root.querySelector('[data-overlays]');
+    var mapEl = root.querySelector('[data-lstm-map]');
+
+    function ensureMap() {
+      if (map) return map;
+      if (!window.maplibregl) {
+        if (mapEl && !mapEl.querySelector('.lstm-map-fail')) {
+          mapEl.innerHTML = '<div class="lstm-map-fail">地图引擎加载失败，请刷新重试</div>';
+        }
+        return null;
+      }
+      try {
+        map = createMap(mapEl, env, function () { if (!disposed) renderPage(parseRoute()); });
+        map.on('click', onMapClick);
+        window.__lstmMap = map;
+      } catch (e) {
+        map = null;
+        if (mapEl) mapEl.innerHTML = '<div class="lstm-map-fail">当前浏览器不支持 WebGL，地图无法显示</div>';
+      }
+      return map;
+    }
+
+    function whenMap(fn) {
+      if (!map) return;
+      var mySeq = renderSeq;
+      var done = false;
+      function run() {
+        if (done || !map || disposed || mySeq !== renderSeq) return;
+        done = true;
+        try { fn(map); } catch (e) { if (window.console) console.error('lstm map draw', e); }
+      }
+      try {
+        if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded())) { run(); return; }
+      } catch (e) {}
+      try {
+        map.once('load', run);
+        map.once('idle', run);
+      } catch (e) {}
+      var tries = 0;
+      var timer = setInterval(function () {
+        tries++;
+        if (done || disposed || !map || mySeq !== renderSeq || tries > 50) { clearInterval(timer); return; }
+        try {
+          if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded())) { clearInterval(timer); run(); }
+        } catch (e) {}
+      }, 200);
+    }
+
+    function openSpotPopup(spot) {
+      if (!map || !spot) return;
+      try {
+        if (map.__lstmPopup) map.__lstmPopup.remove();
+      } catch (e) {}
+      var popup = new maplibregl.Popup({ offset: 14, maxWidth: '260px', closeButton: true })
+        .setLngLat([Number(spot.lng), Number(spot.lat)])
+        .setHTML(popupHtml(spot))
+        .addTo(map);
+      map.__lstmPopup = popup;
+    }
+
+    function onMapClick(e) {
+      if (map) {
+        var feats = [];
+        try { feats = map.queryRenderedFeatures(e.point, { layers: ['lstm-points'] }); } catch (err) { feats = []; }
+        if (feats && feats.length) {
+          var fid = feats[0].properties.id;
+          var spot = map.__lstmSpots && map.__lstmSpots[fid];
+          if (spot) {
+            openSpotPopup(spot);
+            return;
+          }
+        }
+      }
+      if (handler.mapClick) handler.mapClick(e);
+    }
+
+    function clearMap() {
+      if (!map) return;
+      try {
+        if (map.__lstmPopup) {
+          map.__lstmPopup.remove();
+          map.__lstmPopup = null;
+        }
+      } catch (e) {}
+      map.__lstmSpots = {};
+      var style = map.getStyle ? map.getStyle() : null;
+      if (!style) return;
+      (style.layers || []).slice().forEach(function (l) {
+        if (l.id && l.id.indexOf('lstm-') === 0) {
+          try { map.removeLayer(l.id); } catch (e) {}
+        }
+      });
+      var sources = style.sources || {};
+      Object.keys(sources).forEach(function (sid) {
+        if (sid.indexOf('lstm-') === 0) {
+          try { map.removeSource(sid); } catch (e) {}
+        }
+      });
+    }
+
+    function go(path) {
+      if (env.mobile && window.LS && LS.router && typeof LS.router.push === 'function') {
+        LS.router.push(path);
+        return;
+      }
+      if (!/^\/travel(\/|$)/.test(path)) {
+        location.href = fullPath(path);
+        return;
+      }
+      if (window.history && window.history.pushState) {
+        window.history.pushState({ lstm: true }, '', fullPath(path));
+        renderPage(parseRoute());
+      } else {
+        location.href = fullPath(path);
+      }
+    }
+    env.navigate = go;
+
+    var launcher = {
+      setHandler: function (h) { handler = h || { click: null, change: null, input: null, keydown: null, mapClick: null }; },
+      reload: function () { renderPage(parseRoute()); },
+      openLightbox: function (items, index) { openLightbox(items, index); },
+      getMap: function () { return ensureMap(); },
+      whenMap: whenMap,
+      clearMap: clearMap,
+      openSpotPopup: openSpotPopup,
+      overlays: overlaysEl,
+      doc: docEl,
+      setTitle: function (t) { if (t) document.title = t; },
+      siteName: function () { return siteName; }
+    };
+
+    function showLightboxItem() {
+      if (!lightboxEl) return;
+      var item = lightboxItems[lightboxIndex];
+      if (!item) return;
+      lightboxEl.querySelector('img').src = item.url;
+      var cap = lightboxEl.querySelector('.lstm-lightbox-cap');
+      cap.textContent = item.caption || '';
+      cap.style.display = item.caption ? '' : 'none';
+      var counter = lightboxEl.querySelector('.lstm-lightbox-count');
+      if (counter) {
+        counter.textContent = lightboxItems.length > 1 ? (lightboxIndex + 1) + ' / ' + lightboxItems.length : '';
+        counter.style.display = lightboxItems.length > 1 ? '' : 'none';
+      }
+      var nav = lightboxEl.querySelectorAll('.lstm-lightbox-nav');
+      Array.prototype.forEach.call(nav, function (b) { b.style.display = lightboxItems.length > 1 ? '' : 'none'; });
+    }
+
+    function stepLightbox(delta) {
+      if (lightboxItems.length < 2) return;
+      lightboxIndex = (lightboxIndex + delta + lightboxItems.length) % lightboxItems.length;
+      showLightboxItem();
+    }
+
+    function openLightbox(items, index) {
+      if (!items || !items.length) return;
+      lightboxItems = items;
+      lightboxIndex = index || 0;
+      if (!lightboxEl) {
+        lightboxEl = document.createElement('div');
+        lightboxEl.className = 'lstm-lightbox';
+        lightboxEl.innerHTML = '<div class="lstm-lightbox-inner"><img alt=""><div class="lstm-lightbox-cap"></div><div class="lstm-lightbox-count"></div></div>' +
+          '<button type="button" class="lstm-lightbox-nav is-prev" aria-label="上一张">‹</button>' +
+          '<button type="button" class="lstm-lightbox-nav is-next" aria-label="下一张">›</button>' +
+          '<button type="button" class="lstm-lightbox-close" aria-label="关闭">×</button>';
+        root.appendChild(lightboxEl);
+        lightboxEl.addEventListener('click', function (event) {
+          if (event.target.closest('.lstm-lightbox-inner')) return;
+          if (event.target.closest('.is-prev')) { stepLightbox(-1); return; }
+          if (event.target.closest('.is-next')) { stepLightbox(1); return; }
+          closeLightbox();
+        });
+      }
+      showLightboxItem();
+      lightboxEl.classList.add('is-open');
+    }
+
+    function closeLightbox() {
+      if (lightboxEl) {
+        lightboxEl.classList.remove('is-open');
+        var img = lightboxEl.querySelector('img');
+        if (img) img.removeAttribute('src');
+      }
+    }
+
+    function onClick(event) {
+      var nav = event.target.closest('[data-nav]');
+      if (nav) {
+        event.preventDefault();
+        navigate(env, nav.getAttribute('data-nav'));
+        return;
+      }
+      var el = event.target.closest('[data-action]');
+      if (el) {
+        var act = el.getAttribute('data-action');
+        if (act === 'login') { goLogin(env); return; }
+        if (act === 'view-photo') {
+          var holder = el.closest('.lstm-photo-row, .lstm-photo-edit-row');
+          var items = [];
+          if (holder) {
+            Array.prototype.forEach.call(holder.querySelectorAll('[data-action="view-photo"]'), function (b) {
+              items.push({ url: b.getAttribute('data-url'), caption: b.getAttribute('data-caption') || '' });
+            });
+          }
+          var idx = 0;
+          var clickedUrl = el.getAttribute('data-url');
+          for (var i = 0; i < items.length; i++) { if (items[i].url === clickedUrl) { idx = i; break; } }
+          if (!items.length) items.push({ url: clickedUrl, caption: el.getAttribute('data-caption') || '' });
+          openLightbox(items, idx);
+          return;
+        }
+      }
+      if (handler.click) handler.click(event, el);
+    }
+
+    function onChange(event) {
+      var el = event.target.closest('[data-action]') || event.target;
+      if (handler.change) handler.change(event, el);
+    }
+
+    function onInput(event) {
+      var el = event.target.closest('[name]');
+      if (handler.input) handler.input(event, el);
+    }
+
+    function onKeydown(event) {
+      if (event.key === 'Escape') closeLightbox();
+      if (lightboxEl && lightboxEl.classList.contains('is-open')) {
+        if (event.key === 'ArrowLeft') { stepLightbox(-1); return; }
+        if (event.key === 'ArrowRight') { stepLightbox(1); return; }
+      }
+      var el = event.target;
+      if (handler.keydown) handler.keydown(event, el);
+    }
+
+    function onPopState() {
+      if (disposed) return;
+      if (/\/travel(\/|$)/.test(location.pathname)) {
+        renderPage(parseRoute());
+      } else {
+        location.reload();
+      }
+    }
+
+    root.addEventListener('click', onClick);
+    root.addEventListener('change', onChange);
+    root.addEventListener('input', onInput);
+    root.addEventListener('keydown', onKeydown);
+    window.addEventListener('popstate', onPopState);
+
+    function renderPage(routeInfo) {
+      if (disposed) return;
+      renderSeq++;
+      handler = { click: null, change: null, input: null, keydown: null };
+      closeLightbox();
+      var isDoc = routeInfo.name === 'home';
+      root.classList.toggle('lstm-doc', isDoc);
+      root.classList.toggle('lstm-full', !isDoc);
+      root.classList.toggle('lstm-wide-panel', routeInfo.name === 'spot');
+      if (!env.mobile) document.body.classList.toggle('lstm-immersive', !isDoc);
+      docEl.innerHTML = '';
+      if (isDoc) {
+        overlaysEl.innerHTML = '';
+      } else {
+        clearMap();
+        if (ensureMap()) {
+          try { map.resize(); } catch (e) {}
+        }
+      }
+      var task;
+      if (routeInfo.name === 'manage') task = renderManage(env, root, launcher);
+      else if (routeInfo.name === 'user') task = renderUserMap(env, root, routeInfo.uid, launcher);
+      else if (routeInfo.name === 'about') task = renderUserMap(env, root, routeInfo.uid, launcher, { about: true });
+      else if (routeInfo.name === 'group') task = renderGroup(env, root, routeInfo.id, launcher);
+      else if (routeInfo.name === 'trip') task = renderTrip(env, root, routeInfo.id, launcher);
+      else if (routeInfo.name === 'spot') task = renderSpot(env, root, routeInfo.id, launcher);
+      else task = renderHome(env, root, launcher);
+      Promise.resolve(task).catch(function (err) {
+        if (disposed) return;
+        root.classList.add('lstm-doc');
+        root.classList.remove('lstm-full');
+        docEl.innerHTML = errorHtml(err && err.message ? err.message : '加载失败');
+      });
+    }
+
+    api(env, 'bootstrap', {}).then(function (boot) {
+      if (boot && boot.site_name) siteName = boot.site_name;
+    }).catch(function () {});
+
+    ensureMapLibre(env).catch(function () { return null; }).then(function () {
+      if (disposed) return;
+      renderPage(parseRoute());
+    });
+
+    var cssReady = env.mobile ? Promise.resolve() : loadCss(env.asset + 'module.css');
+    cssReady.then(function () {
+      if (disposed) return;
+      if (map) { try { map.resize(); } catch (e) {} }
+    });
+
+    return {
+      leave: function () {
+        disposed = true;
+        if (!env.mobile) document.body.classList.remove('lstm-immersive');
+        root.removeEventListener('click', onClick);
+        root.removeEventListener('change', onChange);
+        root.removeEventListener('input', onInput);
+        root.removeEventListener('keydown', onKeydown);
+        window.removeEventListener('popstate', onPopState);
+        if (map) {
+          try { if (map.__lstmRo) map.__lstmRo.disconnect(); } catch (e) {}
+          try { map.remove(); } catch (e) {}
+          map = null;
+        }
+      },
+      show: function () {
+        if (map && map.resize) map.resize();
+      }
+    };
+  }
+
+  window.LSTravelMap = { launch: launch };
+}());
