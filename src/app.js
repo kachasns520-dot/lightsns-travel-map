@@ -1603,13 +1603,15 @@
           }
           if (act === 'share-post') {
             el.disabled = true;
+            el.textContent = '分享中…';
             api(env, 'share_post', { id: trip.id }).then(function (res) {
               state.sharePostPath = (res && res.path) || '';
               toast('已分享到广场');
               render();
             }).catch(function (err) {
               el.disabled = false;
-              toast(err.message, 'error');
+              el.textContent = '分享到广场';
+              toast(err.message || '分享失败', 'error');
             });
             return;
           }

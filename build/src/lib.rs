@@ -1262,9 +1262,7 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
             if owner != caller {
                 return Err("只能分享自己的行程".to_string());
             }
-            if !user_password_hash(caller)?.is_empty() {
-                return Err("设了访问密码的行程不能分享到广场".to_string());
-            }
+            let locked = !user_password_hash(caller)?.is_empty();
             let p = table_prefix()?;
             let rows = query(
                 &format!("SELECT id, title, COALESCE(summary,'') AS summary, share_post_id FROM {}travel_trip WHERE id = ? AND user_id = ? LIMIT 1", p),
@@ -1315,6 +1313,9 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 summary.clone()
             };
             let mut html = format!("<p>{}</p>", escape_html(&desc));
+            if locked {
+                html.push_str("<p>该行程设有访问密码，查看地图时需输入密码。</p>");
+            }
             html.push_str(&format!(
                 "<p>共 {} 个点位 · <a href=\"{}\">在旅行地图查看完整行程 →</a></p>",
                 spot_n,
