@@ -660,7 +660,7 @@
   function createMap(el, env, onFallback) {
     var map = new maplibregl.Map({
       container: el,
-      style: env.asset + 'vendor/travel-style-sat.json',
+      style: env.asset + (env.lstmBaseStyle === 'light' ? 'vendor/travel-style.json' : 'vendor/travel-style-sat.json'),
       center: [10, 25],
       zoom: 1.8,
       attributionControl: true
@@ -668,6 +668,24 @@
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     var switched = false;
     var srcErrors = 0;
+    var refShown = false;
+    function showRefLayer() {
+      if (refShown) return;
+      try {
+        if (!map.getLayer || !map.getLayer('esri-ref-layer')) return;
+        refShown = true;
+        map.setLayoutProperty('esri-ref-layer', 'visibility', 'visible');
+      } catch (e) {}
+    }
+    function armRefLayer() {
+      refShown = false;
+      try {
+        if (!map.getLayer || !map.getLayer('esri-ref-layer')) return;
+        map.setLayoutProperty('esri-ref-layer', 'visibility', 'none');
+        map.once('idle', showRefLayer);
+      } catch (e) {}
+      setTimeout(showRefLayer, 2600);
+    }
     function switchFallback() {
       if (switched) return;
       switched = true;
@@ -679,6 +697,7 @@
     map.on('style.load', function () {
       try { map.setProjection({ type: 'globe' }); } catch (e) {}
       try { addMapExtras(map, env); } catch (e) {}
+      try { armRefLayer(); } catch (e) {}
       try { map.resize(); } catch (e) {}
       if (map.__lstmGlowUpdate) { try { map.__lstmGlowUpdate(); } catch (e) {} }
     });
@@ -695,6 +714,10 @@
     setTimeout(function () { try { clearInterval(extrasTimer); } catch (e) {} }, 20000);
     var tilesOk = false;
     var baseSrc = 'esri-imagery';
+    if (env.lstmBaseStyle === 'light') {
+      baseSrc = 'openmaptiles';
+      tilesOk = true;
+    }
     map.on('sourcedata', function (e) {
       if (e && e.sourceId === baseSrc && e.tile) tilesOk = true;
     });
@@ -737,11 +760,11 @@
     } else if (kind === 'manage') {
       pad = { top: 70, bottom: 70, left: 330, right: 430 };
     } else if (kind === 'spot') {
-      pad = { top: 100, bottom: 80, left: 80, right: 790 };
+      pad = { top: 100, bottom: 80, left: 80, right: 80 };
     } else if (kind === 'user' || kind === 'group') {
-      pad = { top: 110, bottom: 60, left: 60, right: 400 };
+      pad = { top: 110, bottom: 60, left: 60, right: 60 };
     } else {
-      pad = { top: 130, bottom: 60, left: 60, right: 400 };
+      pad = { top: 130, bottom: 60, left: 60, right: 60 };
     }
     try {
       map.fitBounds([sw, ne], { padding: pad, maxZoom: maxZoom || 8, duration: 800 });
@@ -1580,7 +1603,7 @@
               try {
                 var fopt = { center: [Number(spot.lng), Number(spot.lat)], zoom: Math.max(state.map.getZoom(), 11), duration: 900 };
                 if (isNarrow()) fopt.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
-                else fopt.padding = { top: 80, bottom: 80, left: 60, right: 400 };
+                else fopt.padding = { top: 80, bottom: 80, left: 60, right: 60 };
                 state.map.flyTo(fopt);
               } catch (e) {}
               launcher.openSpotPopup(spot);
@@ -1831,12 +1854,7 @@
         if (isNarrow()) {
           viewOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
         } else {
-          var pw = 760;
-          try {
-            var spPanel = root.querySelector('.lstm-spot-panel');
-            if (spPanel) pw = spPanel.getBoundingClientRect().width || pw;
-          } catch (e) {}
-          viewOpts.padding = { top: 84, bottom: 84, left: 48, right: Math.min(pw + 16, Math.max(120, (window.innerWidth || 1440) - 180)) };
+          viewOpts.padding = { top: 84, bottom: 84, left: 48, right: 48 };
         }
         if (directLoad) {
           try { map.jumpTo(viewOpts); } catch (e) {}
@@ -2537,6 +2555,11 @@
     var lightboxItems = [];
     var lightboxIndex = 0;
     var siteName = 'LightSNS';
+    var baseStyleMode = 'sat';
+    try {
+      if (window.localStorage && localStorage.getItem('lstm_base_style_v1') === 'light') baseStyleMode = 'light';
+    } catch (e) {}
+    env.lstmBaseStyle = baseStyleMode;
 
     function patchSiteRouter() {
       try {
@@ -2561,7 +2584,32 @@
       '<div class="lstm-stage" data-stage>' +
       '<div class="lstm-map" data-lstm-map></div>' +
       '<div class="lstm-overlays" data-overlays></div>' +
+      '<button type="button" class="lstm-style-toggle" data-action="toggle-style">' + (baseStyleMode === 'light' ? '卫星底图' : '浅色底图') + '</button>' +
       '</div>';
+
+    var styleToggleEl = root.querySelector('.lstm-style-toggle');
+    function updateStyleToggle() {
+      if (styleToggleEl) styleToggleEl.textContent = env.lstmBaseStyle === 'light' ? '卫星底图' : '浅色底图';
+    }
+    function toggleBaseStyle() {
+      if (!map || map.__lstmSwitching) return;
+      var next = env.lstmBaseStyle === 'light' ? 'sat' : 'light';
+      env.lstmBaseStyle = next;
+      try { localStorage.setItem('lstm_base_style_v1', next); } catch (e) {}
+      updateStyleToggle();
+      try {
+        map.__lstmSwitching = true;
+        var done = false;
+        map.once('style.load', function () {
+          if (done) return;
+          done = true;
+          map.__lstmSwitching = false;
+          try { renderPage(parseRoute()); } catch (e) {}
+        });
+        map.setStyle(env.asset + (next === 'light' ? 'vendor/travel-style.json' : 'vendor/travel-style-sat.json'));
+        setTimeout(function () { if (!done) { done = true; map.__lstmSwitching = false; } }, 5000);
+      } catch (e) { map.__lstmSwitching = false; }
+    }
 
     var docEl = root.querySelector('[data-doc]');
     var overlaysEl = root.querySelector('[data-overlays]');
@@ -2801,7 +2849,7 @@
         try { fn(map); } catch (e) { if (window.console) console.error('lstm map draw', e); }
       }
       try {
-        if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded()) || (map.getLayer && map.getLayer('esri-imagery-layer'))) { run(); return; }
+        if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded()) || (map.getLayer && (map.getLayer('esri-imagery-layer') || map.getLayer('water')))) { run(); return; }
       } catch (e) {}
       try {
         map.once('style.load', run);
@@ -3172,6 +3220,7 @@
         if (act === 'login') { goLogin(env); return; }
         if (act === 'go-back') { event.preventDefault(); goBack(env, el.getAttribute('data-fallback')); return; }
         if (act === 'view-photo') { event.preventDefault(); openPhotoFromEl(el); return; }
+        if (act === 'toggle-style') { toggleBaseStyle(); return; }
       }
       var nav = event.target.closest('[data-nav]');
       if (nav) {
