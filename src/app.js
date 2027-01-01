@@ -15,6 +15,26 @@
     other: { label: '其他', color: '#64748b' }
   };
   var MODE_ORDER = Object.keys(MODES);
+  var MAP_STYLES = [
+    { id: 'travelmap', name: 'TravelMap', file: 'vendor/travel-style.json', swatch: 'linear-gradient(135deg,#f9f6e7 45%,#aadaff 45%)' },
+    { id: 'satellite', name: 'Satellite', file: 'vendor/travel-style-sat.json', swatch: 'linear-gradient(135deg,#244a5a 42%,#b26b3a 42%)' },
+    { id: 'outdoor', name: 'Outdoor', file: 'vendor/travel-style-outdoor.json', swatch: 'linear-gradient(135deg,#e8efe2 38%,#9dc7a4 38%,#aadaff 72%)' },
+    { id: 'light', name: 'Light', file: 'vendor/travel-style-light.json', swatch: 'linear-gradient(135deg,#f4f4f4 50%,#d8dce2 50%)' },
+    { id: 'dark', name: 'Dark', file: 'vendor/travel-style-dark.json', swatch: 'linear-gradient(135deg,#2c3138 50%,#1a1e24 50%)' },
+    { id: 'ocean', name: 'Ocean', file: 'vendor/travel-style-ocean.json', swatch: 'linear-gradient(135deg,#cfe7f7 42%,#5c9bc9 42%)' },
+    { id: 'geography', name: 'Geography Class', file: 'vendor/travel-style-geography.json', swatch: 'linear-gradient(135deg,#f4e2c4 34%,#d8e8c6 34%,#aadaff 68%)' },
+    { id: 'voyager', name: 'Voyager', file: 'vendor/travel-style-voyager.json', swatch: 'linear-gradient(135deg,#f8f7f4 42%,#d4e7f2 42%,#f3d9a4 74%)' },
+    { id: 'blue', name: 'Blue palette', file: 'vendor/travel-style-blue.json', swatch: 'linear-gradient(135deg,#dcecf8 45%,#7fb1dc 45%)' },
+    { id: 'terrain', name: 'Terrain', file: 'vendor/travel-style-terrain.json', swatch: 'linear-gradient(135deg,#e8e0d0 34%,#b9b09a 34%,#a9c8dd 68%)' },
+    { id: 'winter', name: 'Winter', file: 'vendor/travel-style-winter.json', swatch: 'linear-gradient(135deg,#ffffff 45%,#cfe6f7 45%)' },
+    { id: 'osm', name: 'OpenStreetMap', file: 'vendor/travel-style-osm.json', swatch: 'linear-gradient(135deg,#f2efe9 38%,#c8e1b5 38%,#aadaff 72%)' }
+  ];
+  function mapStyleById(id) {
+    for (var i = 0; i < MAP_STYLES.length; i++) {
+      if (MAP_STYLES[i].id === id) return MAP_STYLES[i];
+    }
+    return null;
+  }
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -543,6 +563,7 @@
     try {
       if (!map || !map.getLayer || !map.getLayer('water')) return;
       var style = map.getStyle();
+      if (style && style.metadata && style.metadata.lstmExtras === false) return;
       if (!map.getSource('lstm-landcover')) {
         map.addSource('lstm-landcover', { type: 'image', url: env.asset + 'vendor/landcover.jpg', coordinates: [[-180, 85.0511], [180, 85.0511], [180, -85.0511], [-180, -85.0511]] });
       }
@@ -658,9 +679,10 @@
   }
 
   function createMap(el, env, onFallback) {
+    var styleDef = mapStyleById(env.lstmStyleId) || mapStyleById('satellite');
     var map = new maplibregl.Map({
       container: el,
-      style: env.asset + (env.lstmBaseStyle === 'light' ? 'vendor/travel-style.json' : 'vendor/travel-style-sat.json'),
+      style: env.asset + styleDef.file,
       center: [10, 25],
       zoom: 1.8,
       attributionControl: true
@@ -712,12 +734,8 @@
       } catch (e) {}
     }, 300);
     setTimeout(function () { try { clearInterval(extrasTimer); } catch (e) {} }, 20000);
-    var tilesOk = false;
+    var tilesOk = !(styleDef && styleDef.id === 'satellite');
     var baseSrc = 'esri-imagery';
-    if (env.lstmBaseStyle === 'light') {
-      baseSrc = 'openmaptiles';
-      tilesOk = true;
-    }
     map.on('sourcedata', function (e) {
       if (e && e.sourceId === baseSrc && e.tile) tilesOk = true;
     });
@@ -1952,6 +1970,234 @@
     return load();
   }
 
+  function xmlEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[ch];
+    });
+  }
+
+  function stripTags(s) {
+    var d = document.createElement('div');
+    d.innerHTML = String(s || '');
+    return String(d.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function normTrackMode(s) {
+    var t = String(s || '').toLowerCase();
+    if (/hike|hiking|walk|foot|trek/.test(t)) return 'hiking';
+    if (/bike|cycle|cycling|bicycle/.test(t)) return 'cycling';
+    if (/drive|driving|car/.test(t)) return 'driving';
+    if (/train|rail/.test(t)) return 'train';
+    if (/bus/.test(t)) return 'bus';
+    if (/boat|ferry|ship|sail/.test(t)) return 'boat';
+    if (/run/.test(t)) return 'running';
+    if (/motor/.test(t)) return 'motorbike';
+    if (/hitch/.test(t)) return 'hitchhiking';
+    if (MODES[t]) return t;
+    return 'cycling';
+  }
+
+  function normTrackDate(s) {
+    var m = String(s || '').match(/\d{4}-\d{2}-\d{2}/);
+    return m ? m[0] : '';
+  }
+
+  function sampleTrackPoints(list, max) {
+    if (!list || list.length <= max) return list || [];
+    var out = [];
+    var last = -1;
+    var step = (list.length - 1) / (max - 1);
+    for (var i = 0; i < max; i++) {
+      var idx = Math.round(i * step);
+      if (idx === last) continue;
+      out.push(list[idx]);
+      last = idx;
+    }
+    return out;
+  }
+
+  function validSpotPoint(lat, lng) {
+    return isFinite(lat) && isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0);
+  }
+
+  function parseTrackFile(fileName, text) {
+    var lower = String(fileName || '').toLowerCase();
+    var raw = String(text || '').replace(/^\uFEFF/, '').trim();
+    if (!raw) throw new Error('文件是空的');
+    var spots = [];
+    function pushSpot(lat, lng, name, note, date, mode) {
+      lat = Number(lat); lng = Number(lng);
+      if (!validSpotPoint(lat, lng)) return;
+      spots.push({ name: String(name || ('点位 ' + (spots.length + 1))).slice(0, 80), lat: lat, lng: lng, note: String(note || '').slice(0, 2000), visited_on: normTrackDate(date), mode: normTrackMode(mode) });
+    }
+    if (lower.endsWith('.json') || lower.endsWith('.geojson') || raw.charAt(0) === '{') {
+      var obj = JSON.parse(raw);
+      var features = obj.type === 'FeatureCollection' ? (obj.features || []) : [obj];
+      var baseName = String(obj.name || '导入的轨迹');
+      var linePts = [];
+      var props0 = {};
+      function handleGeom(g, props) {
+        if (!g || !g.type) return;
+        var c = g.coordinates;
+        if (g.type === 'Point' && c) {
+          pushSpot(c[1], c[0], props.name || props.title, props.note || props.desc || props.description, props.visited_on || props.date || props.time, props.mode || props.activity);
+        } else if (g.type === 'MultiPoint' && c) {
+          c.forEach(function (p) { pushSpot(p[1], p[0], props.name || props.title, props.note || props.desc || props.description, props.visited_on || props.date || props.time, props.mode || props.activity); });
+        } else if (g.type === 'LineString' && c) {
+          c.forEach(function (p) { if (validSpotPoint(Number(p[1]), Number(p[0]))) linePts.push({ lat: Number(p[1]), lng: Number(p[0]), props: props }); });
+        } else if (g.type === 'MultiLineString' && c) {
+          c.forEach(function (line) { line.forEach(function (p) { if (validSpotPoint(Number(p[1]), Number(p[0]))) linePts.push({ lat: Number(p[1]), lng: Number(p[0]), props: props }); }); });
+        } else if (g.type === 'GeometryCollection' && g.geometries) {
+          g.geometries.forEach(function (gg) { handleGeom(gg, props); });
+        }
+      }
+      features.forEach(function (f) {
+        if (!f) return;
+        var props = f.properties || {};
+        if (!Object.keys(props0).length) props0 = props;
+        handleGeom(f.geometry || f, props);
+      });
+      if (!spots.length && linePts.length) {
+        var sampled = sampleTrackPoints(linePts, 80);
+        sampled.forEach(function (p, i) {
+          var pr = p.props || props0;
+          pushSpot(p.lat, p.lng, (pr.name || baseName) + ' ' + (i + 1), pr.note || pr.desc || pr.description || '导入自 GeoJSON 轨迹', pr.visited_on || pr.date || pr.time, pr.mode || pr.activity);
+        });
+      }
+    } else {
+      var xml = new DOMParser().parseFromString(raw, 'application/xml');
+      if (!xml || !xml.documentElement || xml.getElementsByTagName('parsererror').length) throw new Error('文件格式无法解析');
+      var rootTag = String(xml.documentElement.tagName || '').toLowerCase();
+      function tagText(el, tag) {
+        if (!el) return '';
+        var arr = el.getElementsByTagName(tag);
+        return arr && arr.length ? String(arr[0].textContent || '').trim() : '';
+      }
+      if (lower.endsWith('.kml') || rootTag.indexOf('kml') >= 0) {
+        var pms = xml.getElementsByTagName('Placemark');
+        var linePts2 = [];
+        var base2 = '导入的轨迹';
+        for (var i = 0; i < pms.length; i++) {
+          var pm = pms[i];
+          var nm = tagText(pm, 'name');
+          var desc = stripTags(tagText(pm, 'description'));
+          var pts = pm.getElementsByTagName('Point');
+          var lines = pm.getElementsByTagName('LineString');
+          if (pts.length) {
+            for (var j = 0; j < pts.length; j++) {
+              var coordsEl = pts[j].getElementsByTagName('coordinates')[0];
+              var txt = coordsEl ? String(coordsEl.textContent || '').trim() : '';
+              var pair = txt.split(/\s+/)[0].split(',');
+              pushSpot(Number(pair[1]), Number(pair[0]), nm, desc, '', '');
+            }
+          } else if (lines.length) {
+            for (var k = 0; k < lines.length; k++) {
+              var cel = lines[k].getElementsByTagName('coordinates')[0];
+              var list = cel ? String(cel.textContent || '').trim().split(/\s+/) : [];
+              list.forEach(function (seg) {
+                var p = seg.split(',');
+                if (validSpotPoint(Number(p[1]), Number(p[0]))) linePts2.push({ lat: Number(p[1]), lng: Number(p[0]), name: nm, desc: desc });
+              });
+            }
+          }
+        }
+        if (!spots.length && linePts2.length) {
+          sampleTrackPoints(linePts2, 80).forEach(function (p, idx) {
+            pushSpot(p.lat, p.lng, (p.name || base2) + ' ' + (idx + 1), p.desc || '导入自 KML 轨迹', '', '');
+          });
+        }
+      } else {
+        var wpts = xml.getElementsByTagName('wpt');
+        for (var wi = 0; wi < wpts.length; wi++) {
+          var w = wpts[wi];
+          pushSpot(w.getAttribute('lat'), w.getAttribute('lon'), tagText(w, 'name'), tagText(w, 'desc') || tagText(w, 'cmt'), tagText(w, 'time'), tagText(w, 'type'));
+        }
+        if (!spots.length) {
+          var trks = xml.getElementsByTagName('trk');
+          var collected = [];
+          for (var ti = 0; ti < trks.length; ti++) {
+            var trk = trks[ti];
+            var tn = tagText(trk, 'name');
+            var tp = trk.getElementsByTagName('trkpt');
+            for (var pi = 0; pi < tp.length; pi++) {
+              var pt = tp[pi];
+              var plat = Number(pt.getAttribute('lat')); var plng = Number(pt.getAttribute('lon'));
+              if (validSpotPoint(plat, plng)) collected.push({ lat: plat, lng: plng, name: tn, time: tagText(pt, 'time'), mode: tagText(trk, 'type') });
+            }
+          }
+          if (!collected.length) {
+            var rtes = xml.getElementsByTagName('rte');
+            for (var ri = 0; ri < rtes.length; ri++) {
+              var rte = rtes[ri]; var rn = tagText(rte, 'name');
+              var rp = rte.getElementsByTagName('rtept');
+              for (var rj = 0; rj < rp.length; rj++) {
+                var rlat = Number(rp[rj].getAttribute('lat')); var rlng = Number(rp[rj].getAttribute('lon'));
+                if (validSpotPoint(rlat, rlng)) collected.push({ lat: rlat, lng: rlng, name: rn, time: '', mode: '' });
+              }
+            }
+          }
+          if (collected.length) {
+            sampleTrackPoints(collected, 80).forEach(function (p, idx) {
+              pushSpot(p.lat, p.lng, (p.name || '轨迹点') + ' ' + (idx + 1), '导入自 GPX 轨迹', p.time, p.mode);
+            });
+          }
+        }
+      }
+    }
+    if (spots.length > 200) spots = spots.slice(0, 200);
+    return spots;
+  }
+
+  function buildTripExport(trip, fmt) {
+    var title = String((trip && trip.title) || '旅行行程');
+    var spots = (trip && trip.spots) || [];
+    var safe = title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60) || 'trip';
+    var now = new Date().toISOString().slice(0, 10);
+    if (fmt === 'geojson') {
+      var features = spots.map(function (s, i) {
+        return { type: 'Feature', properties: { name: s.name || '', visited_on: s.visited_on || '', mode: s.mode || '', note: s.note || '', sequence: i + 1 }, geometry: { type: 'Point', coordinates: [Number(s.lng), Number(s.lat)] } };
+      });
+      if (spots.length >= 2) {
+        features.push({ type: 'Feature', properties: { name: title + ' 路线', kind: 'route' }, geometry: { type: 'LineString', coordinates: spots.map(function (s) { return [Number(s.lng), Number(s.lat)]; }) } });
+      }
+      return { filename: safe + '.geojson', mime: 'application/geo+json', content: JSON.stringify({ type: 'FeatureCollection', name: title, features: features }, null, 2) };
+    }
+    if (fmt === 'kml') {
+      var kml = '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>' + xmlEsc(title) + '</name>';
+      spots.forEach(function (s) {
+        var d = (s.visited_on ? '日期：' + s.visited_on + '\n' : '') + (s.mode ? '交通：' + s.mode + '\n' : '') + (s.note || '');
+        kml += '<Placemark><name>' + xmlEsc(s.name || '') + '</name><description>' + xmlEsc(d) + '</description><Point><coordinates>' + Number(s.lng) + ',' + Number(s.lat) + ',0</coordinates></Point></Placemark>';
+      });
+      if (spots.length >= 2) {
+        kml += '<Placemark><name>' + xmlEsc(title + ' 路线') + '</name><LineString><tessellate>1</tessellate><coordinates>' + spots.map(function (s) { return Number(s.lng) + ',' + Number(s.lat) + ',0'; }).join(' ') + '</coordinates></LineString></Placemark>';
+      }
+      kml += '<ExtendedData><Data name="source"><value>LightSNS TravelMap</value></Data><Data name="exported"><value>' + now + '</value></Data></ExtendedData></Document></kml>';
+      return { filename: safe + '.kml', mime: 'application/vnd.google-earth.kml+xml', content: kml };
+    }
+    var gpx = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="LightSNS TravelMap" xmlns="http://www.topografix.com/GPX/1/1"><metadata><name>' + xmlEsc(title) + '</name><time>' + new Date().toISOString() + '</time></metadata>';
+    spots.forEach(function (s) {
+      gpx += '<wpt lat="' + Number(s.lat) + '" lon="' + Number(s.lng) + '"><name>' + xmlEsc(s.name || '') + '</name>' +
+        (s.note ? '<desc>' + xmlEsc(s.note) + '</desc>' : '') +
+        (s.visited_on ? '<time>' + xmlEsc(s.visited_on) + 'T00:00:00Z</time>' : '') +
+        (s.mode ? '<type>' + xmlEsc(s.mode) + '</type>' : '') + '</wpt>';
+    });
+    if (spots.length >= 2) {
+      gpx += '<rte><name>' + xmlEsc(title) + '</name>' + spots.map(function (s) { return '<rtept lat="' + Number(s.lat) + '" lon="' + Number(s.lng) + '"><name>' + xmlEsc(s.name || '') + '</name></rtept>'; }).join('') + '</rte>';
+    }
+    gpx += '</gpx>';
+    return { filename: safe + '.gpx', mime: 'application/gpx+xml', content: gpx };
+  }
+
+  function downloadTextFile(filename, content, mime) {
+    var blob = new Blob([content], { type: (mime || 'text/plain') + ';charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () { try { document.body.removeChild(a); } catch (e) {} try { URL.revokeObjectURL(url); } catch (e) {} }, 1000);
+  }
+
   function renderManage(env, root, launcher) {
     var state = {
       trips: [],
@@ -2103,6 +2349,10 @@
           '<label class="lstm-field">简介<textarea name="trip_summary" rows="2" maxlength="2000" placeholder="这趟旅行的一句话说明">' + esc(draft.summary || '') + '</textarea></label>' +
           '<div class="lstm-form-actions"><button type="button" class="lstm-btn lstm-btn-primary" data-action="save-trip">保存行程</button>' +
           (state.activeTripId ? '<button type="button" class="lstm-btn lstm-btn-danger" data-action="delete-trip">删除行程</button>' : '') +
+          '</div>' +
+          '<div class="lstm-io-row">' +
+          '<label class="lstm-btn lstm-btn-sm lstm-upload-btn">导入 GPX/KML/GeoJSON<input type="file" accept=".gpx,.kml,.geojson,.json" data-action="import-track"></label>' +
+          (state.activeTripId ? '<select class="lstm-io-select" data-export-format><option value="gpx">导出 GPX</option><option value="geojson">导出 GeoJSON</option><option value="kml">导出 KML</option></select><button type="button" class="lstm-btn lstm-btn-sm" data-action="export-trip">导出</button>' : '') +
           '</div></section>' +
           '<section class="lstm-panel-section"><h2>行程分组</h2>' +
           '<div class="lstm-geo-row"><input type="text" data-group-input maxlength="60" placeholder="如：欧洲骑行"><button type="button" class="lstm-btn lstm-btn-sm" data-action="group-add">添加分组</button></div>' +
@@ -2324,6 +2574,18 @@
             return;
           }
           if (act === 'save-trip') { saveTrip(); return; }
+          if (act === 'export-trip') {
+            var expTrip = activeTrip();
+            if (!expTrip) { toast('请先选择一条行程', 'error'); return; }
+            var fmtEl = root.querySelector('[data-export-format]');
+            var fmt = fmtEl ? fmtEl.value : 'gpx';
+            try {
+              var out = buildTripExport(expTrip, fmt);
+              downloadTextFile(out.filename, out.content, out.mime);
+              toast('已导出 ' + fmt.toUpperCase());
+            } catch (err) { toast('导出失败', 'error'); }
+            return;
+          }
           if (act === 'delete-trip') {
             if (!window.confirm('确定删除这条行程吗？行程里的点位和照片也会一起删除。')) return;
             api(env, 'trip_delete', { id: String(state.activeTripId) }).then(function () {
@@ -2445,7 +2707,35 @@
             state.tripDraft.group_id = parseInt(el.value, 10) || 0;
             return;
           }
-          if (!el || el.getAttribute('data-action') !== 'upload-photo') return;
+          if (!el || el.getAttribute('data-action') !== 'upload-photo') {
+            if (el && el.getAttribute('data-action') === 'import-track') {
+              var importFile = el.files && el.files[0];
+              if (!importFile) return;
+              var reader = new FileReader();
+              reader.onload = function () {
+                var imported = [];
+                var perr = '';
+                try { imported = parseTrackFile(importFile.name, String(reader.result || '')); } catch (err) { perr = err.message || '解析失败'; }
+                el.value = '';
+                if (!imported.length) { toast(perr || '没有解析到可导入的点位', 'error'); return; }
+                var title = importFile.name.replace(/\.[^.]+$/, '').slice(0, 80) || '导入的行程';
+                var dates = imported.map(function (x) { return x.visited_on || ''; }).filter(function (x) { return !!x; }).sort();
+                api(env, 'trip_import', {
+                  title: title,
+                  summary: '从 ' + importFile.name + ' 导入',
+                  start_date: dates.length ? dates[0] : '',
+                  end_date: dates.length ? dates[dates.length - 1] : '',
+                  spots: JSON.stringify(imported)
+                }).then(function (res) {
+                  toast('已导入 ' + imported.length + ' 个点位');
+                  refresh((res && res.id) || 0, true);
+                }).catch(function (err) { toast(err.message, 'error'); });
+              };
+              reader.onerror = function () { el.value = ''; toast('读取文件失败', 'error'); };
+              reader.readAsText(importFile);
+            }
+            return;
+          }
           var spotId = el.getAttribute('data-spot-id');
           var files = Array.prototype.slice.call(el.files || []);
           if (!files.length) return;
@@ -2555,11 +2845,13 @@
     var lightboxItems = [];
     var lightboxIndex = 0;
     var siteName = 'LightSNS';
-    var baseStyleMode = 'sat';
+    var savedStyleId = 'satellite';
     try {
-      if (window.localStorage && localStorage.getItem('lstm_base_style_v1') === 'light') baseStyleMode = 'light';
+      var savedStyle = localStorage.getItem('lstm_map_style_v2');
+      if (savedStyle && mapStyleById(savedStyle)) savedStyleId = savedStyle;
+      else if (localStorage.getItem('lstm_base_style_v1') === 'light') savedStyleId = 'travelmap';
     } catch (e) {}
-    env.lstmBaseStyle = baseStyleMode;
+    env.lstmStyleId = savedStyleId;
 
     function patchSiteRouter() {
       try {
@@ -2584,19 +2876,32 @@
       '<div class="lstm-stage" data-stage>' +
       '<div class="lstm-map" data-lstm-map></div>' +
       '<div class="lstm-overlays" data-overlays></div>' +
-      '<button type="button" class="lstm-style-toggle" data-action="toggle-style">' + (baseStyleMode === 'light' ? '卫星底图' : '浅色底图') + '</button>' +
+      '<button type="button" class="lstm-style-toggle" data-action="toggle-style">地图样式</button>' +
+      '<div class="lstm-style-menu" data-style-menu hidden>' + MAP_STYLES.map(function (s) {
+        return '<button type="button" class="lstm-style-item' + (s.id === env.lstmStyleId ? ' is-active' : '') + '" data-action="set-style" data-style-id="' + s.id + '" style="--sw:' + s.swatch + '"><span class="lstm-style-swatch"></span><span class="lstm-style-name">' + esc(s.name) + '</span></button>';
+      }).join('') + '</div>' +
       '</div>';
 
     var styleToggleEl = root.querySelector('.lstm-style-toggle');
-    function updateStyleToggle() {
-      if (styleToggleEl) styleToggleEl.textContent = env.lstmBaseStyle === 'light' ? '卫星底图' : '浅色底图';
+    var styleMenuEl = root.querySelector('[data-style-menu]');
+    function setStyleMenuOpen(open) {
+      if (!styleMenuEl) return;
+      styleMenuEl.hidden = !open;
     }
-    function toggleBaseStyle() {
-      if (!map || map.__lstmSwitching) return;
-      var next = env.lstmBaseStyle === 'light' ? 'sat' : 'light';
-      env.lstmBaseStyle = next;
-      try { localStorage.setItem('lstm_base_style_v1', next); } catch (e) {}
-      updateStyleToggle();
+    function markStyleMenu() {
+      if (!styleMenuEl) return;
+      Array.prototype.forEach.call(styleMenuEl.querySelectorAll('.lstm-style-item'), function (b) {
+        b.classList.toggle('is-active', b.getAttribute('data-style-id') === env.lstmStyleId);
+      });
+    }
+    function applyMapStyle(id) {
+      var def = mapStyleById(id);
+      if (!def || !map || map.__lstmSwitching) return;
+      setStyleMenuOpen(false);
+      if (env.lstmStyleId === def.id) return;
+      env.lstmStyleId = def.id;
+      try { localStorage.setItem('lstm_map_style_v2', def.id); localStorage.removeItem('lstm_base_style_v1'); } catch (e) {}
+      markStyleMenu();
       try {
         map.__lstmSwitching = true;
         var done = false;
@@ -2606,7 +2911,7 @@
           map.__lstmSwitching = false;
           try { renderPage(parseRoute()); } catch (e) {}
         });
-        map.setStyle(env.asset + (next === 'light' ? 'vendor/travel-style.json' : 'vendor/travel-style-sat.json'));
+        map.setStyle(env.asset + def.file);
         setTimeout(function () { if (!done) { done = true; map.__lstmSwitching = false; } }, 5000);
       } catch (e) { map.__lstmSwitching = false; }
     }
@@ -3214,13 +3519,17 @@
     }
 
     function onClick(event) {
+      if (styleMenuEl && !styleMenuEl.hidden && !(event.target.closest && event.target.closest('.lstm-style-menu, .lstm-style-toggle'))) {
+        styleMenuEl.hidden = true;
+      }
       var el = event.target.closest('[data-action]');
       if (el) {
         var act = el.getAttribute('data-action');
         if (act === 'login') { goLogin(env); return; }
         if (act === 'go-back') { event.preventDefault(); goBack(env, el.getAttribute('data-fallback')); return; }
         if (act === 'view-photo') { event.preventDefault(); openPhotoFromEl(el); return; }
-        if (act === 'toggle-style') { toggleBaseStyle(); return; }
+        if (act === 'toggle-style') { setStyleMenuOpen(styleMenuEl ? styleMenuEl.hidden : false); return; }
+        if (act === 'set-style') { applyMapStyle(el.getAttribute('data-style-id')); return; }
       }
       var nav = event.target.closest('[data-nav]');
       if (nav) {

@@ -1168,6 +1168,66 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
             Ok(json!({ "id": id, "$msg": "行程已保存" }))
         }
 
+        "trip_import" => {
+            if caller == 0 {
+                return Err("请先登录".to_string());
+            }
+            let title_raw = pstr(input, "title").trim().to_string();
+            let title: String = if title_raw.is_empty() { "导入的行程".to_string() } else { title_raw.chars().take(80).collect() };
+            let summary: String = pstr(input, "summary").chars().take(2000).collect();
+            let start_date = pstr(input, "start_date");
+            let end_date = pstr(input, "end_date");
+            let spots_json = pstr(input, "spots");
+            let arr: Vec<Value> = serde_json::from_str(&spots_json)
+                .map_err(|_| "导入数据格式不正确".to_string())?;
+            if arr.is_empty() {
+                return Err("没有可导入的点位".to_string());
+            }
+            if arr.len() > 200 {
+                return Err("一次最多导入 200 个点位".to_string());
+            }
+            let p = table_prefix()?;
+            let now = now_unix();
+            let r = exec(
+                &format!(
+                    "INSERT INTO {}travel_trip (user_id, group_id, title, summary, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                    p
+                ),
+                json!([caller, 0, title, summary, start_date, end_date, now, now]),
+            )?;
+            let trip_id = as_u64(&r["last_insert_id"]);
+            let mut count: usize = 0;
+            for (idx, item) in arr.iter().enumerate() {
+                let name = as_str_of(&item["name"]).trim().chars().take(80).collect::<String>();
+                let name = if name.is_empty() { format!("点位 {}", idx + 1) } else { name };
+                let lat = as_f64(&item["lat"]);
+                let lng = as_f64(&item["lng"]);
+                if !(lat.is_finite() && lng.is_finite() && lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0) {
+                    continue;
+                }
+                let visited_on: String = as_str_of(&item["visited_on"]).chars().take(20).collect();
+                let mode_raw = as_str_of(&item["mode"]);
+                let mode: String = if mode_raw.is_empty() { "cycling".to_string() } else { mode_raw.chars().take(20).collect() };
+                let note: String = as_str_of(&item["note"]).chars().take(2000).collect();
+                let country: String = as_str_of(&item["country"]).chars().take(80).collect();
+                let country_code: String = as_str_of(&item["country_code"]).chars().take(16).collect();
+                exec(
+                    &format!(
+                        "INSERT INTO {}travel_spot (trip_id, user_id, name, lat, lng, visited_on, mode, note, country, country_code, sort_order, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        p
+                    ),
+                    json!([trip_id, caller, name, lat, lng, visited_on, mode, note, country, country_code, count as i64, now]),
+                )?;
+                count += 1;
+            }
+            if count == 0 {
+                let _ = exec(&format!("DELETE FROM {}travel_trip WHERE id = ?", p), json!([trip_id]));
+                return Err("没有有效坐标可导入".to_string());
+            }
+            push_activity(caller, "travelmap_trip_imported", format!("在旅行地图导入了新行程「{}」", title), format!("/travel/trip/{}", trip_id));
+            Ok(json!({ "id": trip_id, "count": count, "$msg": "已导入行程" }))
+        }
+
         "trip_delete" => {
             if caller == 0 {
                 return Err("请先登录".to_string());
