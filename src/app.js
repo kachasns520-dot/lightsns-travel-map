@@ -658,7 +658,7 @@
   function createMap(el, env, onFallback) {
     var map = new maplibregl.Map({
       container: el,
-      style: env.asset + 'vendor/travel-style.json',
+      style: env.asset + 'vendor/travel-style-sat.json',
       center: [10, 25],
       zoom: 1.8,
       attributionControl: true
@@ -692,12 +692,13 @@
     }, 300);
     setTimeout(function () { try { clearInterval(extrasTimer); } catch (e) {} }, 20000);
     var tilesOk = false;
+    var baseSrc = 'esri-imagery';
     map.on('sourcedata', function (e) {
-      if (e && e.sourceId === 'openmaptiles' && e.tile) tilesOk = true;
+      if (e && e.sourceId === baseSrc && e.tile) tilesOk = true;
     });
     map.on('error', function (e) {
       if (switched) return;
-      if (e && e.sourceId === 'openmaptiles') {
+      if (e && e.sourceId === baseSrc) {
         srcErrors++;
         if (!tilesOk && srcErrors >= 3) switchFallback();
       }
@@ -1796,7 +1797,6 @@
             if (isNarrow()) flyOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
             map.flyTo(flyOpts);
           } catch (e) {}
-          if (!isNarrow()) launcher.openSpotPopup(spot);
         });
       }
       var panelEl = root.querySelector('.lstm-spot-panel');
@@ -2737,24 +2737,27 @@
         try { fn(map); } catch (e) { if (window.console) console.error('lstm map draw', e); }
       }
       try {
-        if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded())) { run(); return; }
+        if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded()) || (map.getLayer && map.getLayer('esri-imagery-layer'))) { run(); return; }
       } catch (e) {}
       try {
+        map.once('style.load', run);
+        map.once('styledata', run);
         map.once('load', run);
         map.once('idle', run);
       } catch (e) {}
       var tries = 0;
       var timer = setInterval(function () {
         tries++;
-        if (done || disposed || !map || mySeq !== renderSeq || tries > 50) { clearInterval(timer); return; }
+        if (done || disposed || !map || mySeq !== renderSeq) { clearInterval(timer); return; }
         try {
-          if ((map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded())) { clearInterval(timer); run(); }
+          if (tries > 50 || (map.isStyleLoaded && map.isStyleLoaded()) || (map.loaded && map.loaded())) { clearInterval(timer); run(); }
         } catch (e) {}
       }, 200);
     }
 
     function openSpotPopup(spot) {
       if (!map || !spot) return;
+      if (!isNarrow()) return;
       try {
         if (map.__lstmPopup) map.__lstmPopup.remove();
       } catch (e) {}
