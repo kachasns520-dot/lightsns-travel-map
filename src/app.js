@@ -351,6 +351,7 @@
     var lineSeq = 1;
     (trips || []).forEach(function (trip) {
       var prev = null;
+      var prevId = 0;
       (trip.spots || []).forEach(function (spot, idx) {
         var coord = [Number(spot.lng), Number(spot.lat)];
         bounds.push([Number(spot.lat), Number(spot.lng)]);
@@ -359,22 +360,30 @@
           lineFeatures.push({
             type: 'Feature',
             id: lineSeq++,
-            properties: { color: mode.color, arrow: ensureArrowIcon(map, mode.color) },
+            properties: { color: mode.color, arrow: ensureArrowIcon(map, mode.color), trip_id: trip.id, from: prevId, to: spot.id },
             geometry: { type: 'LineString', coordinates: [prev, coord] }
           });
         }
         pointFeatures.push({
           type: 'Feature',
           id: spot.id,
-          properties: { id: spot.id, name: spot.name || '', color: mode.color, num: String(idx + 1) },
+          properties: { id: spot.id, name: spot.name || '', color: mode.color, num: String(idx + 1), trip_id: trip.id },
           geometry: { type: 'Point', coordinates: coord }
         });
         spotIndex[spot.id] = spot;
         prev = coord;
+        prevId = spot.id;
       });
     });
     if (!map.getSource('lstm-lines')) {
       map.addSource('lstm-lines', { type: 'geojson', data: { type: 'FeatureCollection', features: lineFeatures } });
+      map.addLayer({
+        id: 'lstm-lines-edge',
+        type: 'line',
+        source: 'lstm-lines',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.85 }
+      });
       map.addLayer({
         id: 'lstm-lines-outline',
         type: 'line',
@@ -382,7 +391,7 @@
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': '#ffffff',
-          'line-width': ['case', ['boolean', ['feature-state', 'hover'], false], 13, 0],
+          'line-width': ['case', ['any', ['boolean', ['feature-state', 'hover'], false], ['boolean', ['feature-state', 'selected'], false]], 16, 0],
           'line-opacity': 0.95
         }
       });
@@ -466,6 +475,8 @@
       }
     }
     map.__lstmSpots = spotIndex;
+    map.__lstmLines = lineFeatures;
+    map.__lstmTrips = trips || [];
     return bounds;
   }
 
@@ -1613,6 +1624,7 @@
         launcher.whenMap(function () {
           launcher.clearMap();
           drawTrips(map, [trip], {});
+          if (launcher.selectSpotLines) launcher.selectSpotLines(spot.id);
           try {
             var flyOpts = { center: [Number(spot.lng), Number(spot.lat)], zoom: 6, duration: 1400, essential: true };
             if (isNarrow()) flyOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
@@ -2288,6 +2300,8 @@
     var map = null;
     var renderSeq = 0;
     var handler = { click: null, change: null, input: null, keydown: null };
+    var currentRouteName = '';
+    var hoverTarget = null;
     var lightboxEl = null;
     var lightboxItems = [];
     var lightboxIndex = 0;
@@ -2568,6 +2582,72 @@
       map.__lstmPopup = popup;
     }
 
+    function openLinePopup(trip, lngLat) {
+      if (!map || !trip || !lngLat) return;
+      closeLinePopup();
+      try {
+        var pop = new maplibregl.Popup({ offset: 12, maxWidth: '260px', closeButton: true })
+          .setLngLat(lngLat)
+          .setHTML(linePopupHtml(trip))
+          .addTo(map);
+        map.__lstmLinePopup = pop;
+      } catch (e) {}
+    }
+
+    function linePopupHtml(trip) {
+      var stats = tripStats(trip);
+      var spots = trip.spots || [];
+      return '<div class="lstm-line-pop">' +
+        '<strong>' + esc(trip.title || '行程') + '</strong>' +
+        '<div class="lstm-line-pop-meta">' + esc(dateRangeText(trip)) +
+        (stats.days > 0 ? ' · ' + stats.days + ' 天' : '') +
+        ' · ' + spots.length + ' 个点位' +
+        (stats.km > 0 ? ' · ' + fmtKm(stats.km) : '') + '</div>' +
+        '<a class="lstm-pop-link" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-nav="/travel/trip/' + trip.id + '">查看行程 →</a></div>';
+    }
+
+    function closeLinePopup() {
+      if (map && map.__lstmLinePopup) {
+        try { map.__lstmLinePopup.remove(); } catch (e) {}
+        map.__lstmLinePopup = null;
+      }
+    }
+
+    function clearLineSelection() {
+      if (!map || !map.__lstmLines) return;
+      map.__lstmLines.forEach(function (f) {
+        try { map.setFeatureState({ source: 'lstm-lines', id: f.id }, { selected: false }); } catch (e) {}
+      });
+    }
+
+    function selectTripLines(tripId) {
+      clearLineSelection();
+      if (!map || !map.__lstmLines) return;
+      map.__lstmLines.forEach(function (f) {
+        var p = f.properties || {};
+        if (Number(p.trip_id) === Number(tripId)) {
+          try { map.setFeatureState({ source: 'lstm-lines', id: f.id }, { selected: true }); } catch (e) {}
+        }
+      });
+    }
+
+    function selectSpotLines(spotId) {
+      clearLineSelection();
+      if (!map || !map.__lstmLines) return;
+      var sid = Number(spotId);
+      var incoming = [];
+      var outgoing = [];
+      map.__lstmLines.forEach(function (f) {
+        var p = f.properties || {};
+        if (Number(p.to) === sid) incoming.push(f);
+        else if (Number(p.from) === sid) outgoing.push(f);
+      });
+      var use = incoming.length ? incoming : outgoing;
+      use.forEach(function (f) {
+        try { map.setFeatureState({ source: 'lstm-lines', id: f.id }, { selected: true }); } catch (e) {}
+      });
+    }
+
     function onMapClick(e) {
       if (map) {
         var feats = [];
@@ -2577,9 +2657,29 @@
           var spot = map.__lstmSpots && map.__lstmSpots[fid];
           if (spot) {
             if (handler.spotClick) handler.spotClick(spot);
-            else openSpotPopup(spot);
+            else {
+              selectSpotLines(spot.id);
+              openSpotPopup(spot);
+            }
             return;
           }
+        }
+        if (currentRouteName !== 'manage') {
+          var lineFeats = [];
+          try { lineFeats = map.queryRenderedFeatures(e.point, { layers: ['lstm-lines-hit'] }); } catch (err) { lineFeats = []; }
+          if (lineFeats && lineFeats.length) {
+            var lprops = lineFeats[0].properties || {};
+            var tripList = map.__lstmTrips || [];
+            var lineTrip = null;
+            for (var ti = 0; ti < tripList.length; ti++) {
+              if (Number(tripList[ti].id) === Number(lprops.trip_id)) { lineTrip = tripList[ti]; break; }
+            }
+            selectTripLines(lprops.trip_id);
+            if (lineTrip) openLinePopup(lineTrip, e.lngLat);
+            return;
+          }
+          clearLineSelection();
+          closeLinePopup();
         }
       }
       if (handler.mapClick) handler.mapClick(e);
@@ -2594,6 +2694,9 @@
         }
       } catch (e) {}
       map.__lstmSpots = {};
+      map.__lstmLines = [];
+      map.__lstmTrips = [];
+      closeLinePopup();
       map.__lstmLineHover = null;
       map.__lstmPointHover = null;
       if (map.getCanvas) { try { map.getCanvas().style.cursor = ''; } catch (e) {} }
@@ -2640,6 +2743,9 @@
       openSpotPopup: openSpotPopup,
       overlays: overlaysEl,
       doc: docEl,
+      selectTripLines: selectTripLines,
+      selectSpotLines: selectSpotLines,
+      clearLineSelection: clearLineSelection,
       setTitle: function (t) { if (t) document.title = t; },
       siteName: function () { return siteName; }
     };
@@ -2797,16 +2903,38 @@
     }
 
     root.addEventListener('click', onClick);
+    root.addEventListener('mouseover', onRootMouseOver);
+    root.addEventListener('mouseout', onRootMouseOut);
     window.addEventListener('click', onCaptureClick, true);
     root.addEventListener('change', onChange);
     root.addEventListener('input', onInput);
     root.addEventListener('keydown', onKeydown);
     window.addEventListener('popstate', onPopState);
 
+    function onRootMouseOver(ev) {
+      if (isNarrow() || currentRouteName === 'manage') return;
+      var item = ev.target && ev.target.closest ? ev.target.closest('.lstm-trip-item[data-trip-id], .lstm-spot-item[data-spot-card]') : null;
+      if (!item || item === hoverTarget) return;
+      hoverTarget = item;
+      if (item.classList.contains('lstm-trip-item')) selectTripLines(parseInt(item.getAttribute('data-trip-id'), 10));
+      else selectSpotLines(parseInt(item.getAttribute('data-spot-card'), 10));
+    }
+
+    function onRootMouseOut(ev) {
+      if (isNarrow() || currentRouteName === 'manage') return;
+      var item = ev.target && ev.target.closest ? ev.target.closest('.lstm-trip-item[data-trip-id], .lstm-spot-item[data-spot-card]') : null;
+      if (!item || item !== hoverTarget) return;
+      if (ev.relatedTarget && item.contains(ev.relatedTarget)) return;
+      hoverTarget = null;
+      clearLineSelection();
+    }
+
     function renderPage(routeInfo) {
       if (disposed) return;
       renderSeq++;
       handler = { click: null, change: null, input: null, keydown: null };
+      currentRouteName = routeInfo.name;
+      hoverTarget = null;
       closeLightbox();
       var isDoc = false;
       root.classList.toggle('lstm-doc', isDoc);
@@ -2862,6 +2990,8 @@
         window.removeEventListener('click', onCaptureClick, true);
         if (sheetObserver) { try { sheetObserver.disconnect(); } catch (e) {} }
         root.removeEventListener('click', onClick);
+        root.removeEventListener('mouseover', onRootMouseOver);
+        root.removeEventListener('mouseout', onRootMouseOut);
         root.removeEventListener('change', onChange);
         root.removeEventListener('input', onInput);
         root.removeEventListener('keydown', onKeydown);
