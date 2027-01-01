@@ -448,6 +448,15 @@ fn ensure_schema() -> Result<(), String> {
             json!([]),
         )?;
     }
+    if table_exists(&trip_table)? && !column_exists(&trip_table, "share_post_id")? {
+        exec(
+            &format!(
+                "ALTER TABLE {} ADD COLUMN share_post_id BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER group_id",
+                trip_table
+            ),
+            json!([]),
+        )?;
+    }
     let spot_table = format!("{}travel_spot", p);
     if table_exists(&spot_table)? && !column_exists(&spot_table, "country")? {
         exec(
@@ -521,6 +530,22 @@ fn ensure_schema() -> Result<(), String> {
                 expires_at BIGINT UNSIGNED NOT NULL DEFAULT 0,
                 PRIMARY KEY (token),
                 KEY idx_user (user_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+            p
+        ),
+        json!([]),
+    )?;
+    exec(
+        &format!(
+            "CREATE TABLE IF NOT EXISTS {}travel_report (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                comment_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                spot_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                reporter_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                created_at BIGINT UNSIGNED NOT NULL DEFAULT 0,
+                PRIMARY KEY (id),
+                UNIQUE KEY uniq_comment_reporter (comment_id, reporter_id),
+                KEY idx_comment (comment_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
             p
         ),
@@ -619,8 +644,16 @@ fn audit_user_text(uid: u64, text: &str) -> Result<String, String> {
                 }
             }
         }
-        Err(_) => Ok(text.to_string()),
+        Err(_) => Err("评论审核服务暂时不可用，请稍后再试".to_string()),
     }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 fn push_activity(uid: u64, activity_type: &str, text: String, link: String) {
@@ -671,7 +704,7 @@ fn load_trips_for_user(uid: u64) -> Result<Value, String> {
     let p = table_prefix()?;
     let trips_raw = query(
         &format!(
-            "SELECT id, title, COALESCE(summary,'') AS summary, COALESCE(start_date,'') AS start_date, COALESCE(end_date,'') AS end_date, group_id, updated_at FROM {}travel_trip WHERE user_id = ? ORDER BY COALESCE(start_date,'') DESC, id DESC",
+            "SELECT id, title, COALESCE(summary,'') AS summary, COALESCE(start_date,'') AS start_date, COALESCE(end_date,'') AS end_date, group_id, share_post_id, updated_at FROM {}travel_trip WHERE user_id = ? ORDER BY COALESCE(start_date,'') DESC, id DESC",
             p
         ),
         json!([uid]),
@@ -790,6 +823,7 @@ fn load_trips_for_user(uid: u64) -> Result<Value, String> {
             "start_date": as_str_of(&t["start_date"]),
             "end_date": as_str_of(&t["end_date"]),
             "group_id": as_u64(&t["group_id"]),
+            "share_post_id": as_u64(&t["share_post_id"]),
             "spots": spots,
         }));
     }
@@ -1046,11 +1080,23 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
             if found.is_null() {
                 return Err("行程不存在".to_string());
             }
+            let mut share_path = String::new();
+            let share_id = as_u64(&found["share_post_id"]);
+            if share_id > 0 {
+                share_path = host_call(
+                    "site.entity.path",
+                    &json!({ "kind": "post", "id": share_id, "post_type": "article" }),
+                )
+                .ok()
+                .and_then(|v| v.get("path").and_then(Value::as_str).map(|s| s.to_string()))
+                .unwrap_or_default();
+            }
             Ok(json!({
                 "trip": found,
                 "user": user_brief(owner),
                 "is_self": owner == caller,
-                "is_login": caller > 0
+                "is_login": caller > 0,
+                "share_post_path": share_path
             }))
         }
 
@@ -1142,6 +1188,122 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
             exec(&format!("DELETE FROM {}travel_spot WHERE trip_id = ?", p), json!([id]))?;
             exec(&format!("DELETE FROM {}travel_trip WHERE id = ?", p), json!([id]))?;
             Ok(json!({ "$msg": "行程已删除" }))
+        }
+
+        "share_post" => {
+            if caller == 0 {
+                return Err("请先登录".to_string());
+            }
+            let id = pu64(input, "id");
+            if id == 0 {
+                return Err("缺少行程编号".to_string());
+            }
+            let owner = trip_owner(id)?;
+            if owner != caller {
+                return Err("只能分享自己的行程".to_string());
+            }
+            if !user_password_hash(caller)?.is_empty() {
+                return Err("设了访问密码的行程不能分享到广场".to_string());
+            }
+            let p = table_prefix()?;
+            let rows = query(
+                &format!("SELECT id, title, COALESCE(summary,'') AS summary, share_post_id FROM {}travel_trip WHERE id = ? AND user_id = ? LIMIT 1", p),
+                json!([id, caller]),
+            )?;
+            let row = rows
+                .as_array()
+                .and_then(|a| a.first())
+                .cloned()
+                .ok_or_else(|| "行程不存在".to_string())?;
+            let title = as_str_of(&row["title"]);
+            let summary = as_str_of(&row["summary"]);
+            let existing_id = as_u64(&row["share_post_id"]);
+            let home = host_call("site.info", &json!({}))
+                .ok()
+                .and_then(|v| v.get("home_url").and_then(Value::as_str).map(|s| s.to_string()))
+                .unwrap_or_default();
+            let home = home.trim_end_matches('/').to_string();
+            let cover_rows = query(
+                &format!("SELECT url FROM {}travel_photo WHERE trip_id = ? AND url <> '' ORDER BY id LIMIT 1", p),
+                json!([id]),
+            )?;
+            let mut cover = cover_rows
+                .as_array()
+                .and_then(|a| a.first())
+                .map(|r| as_str_of(&r["url"]))
+                .unwrap_or_default();
+            if !cover.is_empty() && !(cover.starts_with("http://") || cover.starts_with("https://")) {
+                if cover.starts_with('/') {
+                    cover = format!("{}{}", home, cover);
+                } else {
+                    cover = format!("{}/{}", home, cover);
+                }
+            }
+            let spot_rows = query(
+                &format!("SELECT COUNT(*) AS n FROM {}travel_spot WHERE trip_id = ?", p),
+                json!([id]),
+            )?;
+            let spot_n = spot_rows
+                .as_array()
+                .and_then(|a| a.first())
+                .map(|r| as_u64(&r["n"]))
+                .unwrap_or(0);
+            let link = format!("{}/travel/trip/{}", home, id);
+            let desc = if summary.is_empty() {
+                format!("共 {} 个点位的旅行行程", spot_n)
+            } else {
+                summary.clone()
+            };
+            let mut html = format!("<p>{}</p>", escape_html(&desc));
+            html.push_str(&format!(
+                "<p>共 {} 个点位 · <a href=\"{}\">在旅行地图查看完整行程 →</a></p>",
+                spot_n,
+                escape_html(&link)
+            ));
+            let excerpt: String = desc.chars().take(120).collect();
+            let mut meta = json!({ "article_excerpt": excerpt });
+            if !cover.is_empty() {
+                meta["cover"] = json!(cover);
+            }
+            let mut post_id = existing_id;
+            if post_id == 0 {
+                let created = host_call(
+                    "post.create",
+                    &json!({
+                        "author_id": caller,
+                        "post_type": "article",
+                        "title": title,
+                        "content": html,
+                        "meta": meta,
+                        "request_id": format!("travelmap_trip_{}", id)
+                    }),
+                )?;
+                post_id = as_u64(&created["post_id"]);
+                if post_id == 0 {
+                    return Err("分享到广场失败".to_string());
+                }
+                exec(
+                    &format!("UPDATE {}travel_trip SET share_post_id = ? WHERE id = ? AND user_id = ?", p),
+                    json!([post_id, id, caller]),
+                )?;
+            } else {
+                host_call(
+                    "post.update",
+                    &json!({
+                        "post_id": post_id,
+                        "patch": { "title": title, "content": html },
+                        "actor_id": caller
+                    }),
+                )?;
+            }
+            let path = host_call(
+                "site.entity.path",
+                &json!({ "kind": "post", "id": post_id, "post_type": "article" }),
+            )
+            .ok()
+            .and_then(|v| v.get("path").and_then(Value::as_str).map(|s| s.to_string()))
+            .unwrap_or_default();
+            Ok(json!({ "post_id": post_id, "path": path, "$msg": "已分享到广场" }))
         }
 
         "spot_save" => {
@@ -1785,6 +1947,28 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 .map(|r| as_str_of(&r["name"]))
                 .unwrap_or_default();
             let now = now_unix();
+            let recent = query(
+                &format!("SELECT COUNT(*) AS n FROM {}travel_comment WHERE user_id = ? AND created_at >= ?", p),
+                json!([caller, now.saturating_sub(60)]),
+            )?;
+            let recent_n = recent
+                .as_array()
+                .and_then(|a| a.first())
+                .map(|r| as_u64(&r["n"]))
+                .unwrap_or(0);
+            if recent_n >= 5 {
+                return Err("评论太频繁，请稍后再试".to_string());
+            }
+            let dup = query(
+                &format!(
+                    "SELECT id FROM {}travel_comment WHERE user_id = ? AND body = ? AND created_at >= ? LIMIT 1",
+                    p
+                ),
+                json!([caller, body, now.saturating_sub(30)]),
+            )?;
+            if dup.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                return Err("请不要重复发送相同评论".to_string());
+            }
             let r = exec(
                 &format!(
                     "INSERT INTO {}travel_comment (trip_id, spot_id, user_id, body, created_at) VALUES (?,?,?,?,?)",
@@ -1830,6 +2014,76 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
             }
             exec(&format!("DELETE FROM {}travel_comment WHERE id = ?", p), json!([id]))?;
             Ok(json!({ "$msg": "评论已删除" }))
+        }
+
+        "comment_report" => {
+            if caller == 0 {
+                return Err("请先登录".to_string());
+            }
+            let id = pu64(input, "id");
+            if id == 0 {
+                return Err("缺少评论编号".to_string());
+            }
+            let p = table_prefix()?;
+            let rows = query(
+                &format!(
+                    "SELECT c.id, c.spot_id, c.user_id, c.body, COALESCE(s.name,'') AS spot_name FROM {}travel_comment c LEFT JOIN {}travel_spot s ON s.id = c.spot_id WHERE c.id = ? LIMIT 1",
+                    p, p
+                ),
+                json!([id]),
+            )?;
+            let row = rows
+                .as_array()
+                .and_then(|a| a.first())
+                .cloned()
+                .ok_or_else(|| "评论不存在".to_string())?;
+            if as_u64(&row["user_id"]) == caller {
+                return Err("不能举报自己的评论".to_string());
+            }
+            let existed = query(
+                &format!("SELECT id FROM {}travel_report WHERE comment_id = ? AND reporter_id = ? LIMIT 1", p),
+                json!([id, caller]),
+            )?;
+            if existed.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+                return Err("已经举报过了".to_string());
+            }
+            let spot_id = as_u64(&row["spot_id"]);
+            let spot_name = as_str_of(&row["spot_name"]);
+            let now = now_unix();
+            exec(
+                &format!(
+                    "INSERT INTO {}travel_report (comment_id, spot_id, reporter_id, created_at) VALUES (?,?,?,?)",
+                    p
+                ),
+                json!([id, spot_id, caller, now]),
+            )?;
+            let reporter = user_brief(caller);
+            let nick = as_str_of(&reporter["nickname"]);
+            let who = if nick.is_empty() { "有人".to_string() } else { nick };
+            let excerpt: String = as_str_of(&row["body"]).chars().take(60).collect();
+            let sname = if spot_name.is_empty() { "点位".to_string() } else { spot_name };
+            if let Ok(holders) = host_call("auth.holders", &json!({ "permission": "comment.delete" })) {
+                for h in holders.as_array().cloned().unwrap_or_default() {
+                    let uid = as_u64(&h);
+                    if uid == 0 || uid == caller {
+                        continue;
+                    }
+                    let _ = host_call(
+                        "notice.send",
+                        &json!({
+                            "user_id": uid,
+                            "notice_type": "travel_map_report",
+                            "content": format!("{} 举报了点位「{}」下的一条评论：{}", who, sname, excerpt),
+                            "from_id": caller,
+                            "target_id": spot_id,
+                            "target_type": "travel_map_report",
+                            "target_info": format!("点位「{}」", sname),
+                            "landing_path": format!("/travel/spot/{}", spot_id)
+                        }),
+                    );
+                }
+            }
+            Ok(json!({ "$msg": "已举报" }))
         }
 
         "photo_caption" => {

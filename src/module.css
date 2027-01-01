@@ -207,6 +207,7 @@
   cursor: pointer;
 }
 .lstm-sort:hover { background: #e6edf5; }
+.lstm-sidebar-actions { flex-wrap: wrap; justify-content: flex-end; }
 .lstm-sidebar-list {
   overflow-y: auto;
   padding: 4px 10px 14px;
@@ -428,6 +429,9 @@
   padding: 0;
 }
 .lstm-comment-del:hover { color: #c0392b; }
+.lstm-comment-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
+.lstm-comment-actions .lstm-comment-del { margin-left: 0; }
+.lstm-comment-actions .lstm-comment-report:hover { color: #2563eb; }
 .lstm-comment-body {
   font-size: 12px;
   color: #3d4b5c;

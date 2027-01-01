@@ -777,6 +777,7 @@
     var comments = spot.comments || [];
     var list = comments.map(function (c) {
       var canDel = opts.isLogin && (opts.myId === c.user_id || opts.myId === opts.ownerId || !!opts.canModerate);
+      var canReport = opts.isLogin && opts.myId !== c.user_id;
       var avatar = '<img class="lstm-comment-avatar" src="' + esc(c.avatar_url) + '" alt="">';
       var name = '<strong>' + esc(c.nickname || '用户') + '</strong>';
       if (c.profile_path) {
@@ -787,7 +788,10 @@
         avatar +
         '<div class="lstm-comment-main">' +
         '<div class="lstm-comment-head">' + name + '<span>' + esc(fmtTime(c.created_at)) + '</span>' +
-        (canDel ? '<button type="button" class="lstm-comment-del" data-action="delete-comment" data-id="' + c.id + '">删除</button>' : '') +
+        ((canDel || canReport) ? '<span class="lstm-comment-actions">' +
+          (canDel ? '<button type="button" class="lstm-comment-del" data-action="delete-comment" data-id="' + c.id + '">删除</button>' : '') +
+          (canReport ? '<button type="button" class="lstm-comment-del lstm-comment-report" data-action="report-comment" data-id="' + c.id + '">举报</button>' : '') +
+          '</span>' : '') +
         '</div><div class="lstm-comment-body">' + esc(c.body) + '</div></div></div>';
     }).join('');
     var form = opts.isLogin
@@ -1411,6 +1415,7 @@
       siblings: [],
       openComments: {},
       sortDesc: true,
+      sharePostPath: '',
       map: null,
       markers: {}
     };
@@ -1422,6 +1427,7 @@
       state.myId = boot.user_id || 0;
       state.isSelf = !!data.is_self;
       state.canModerate = !!boot.can_moderate_comments;
+      state.sharePostPath = data.share_post_path || '';
       if (state.user.user_id) {
         return api(env, 'user_map', { uid: String(state.user.user_id), pw: getPwToken(state.user.user_id) }).then(function (um) {
           state.siblings = um.trips || [];
@@ -1511,6 +1517,9 @@
         '<aside class="lstm-card lstm-sidebar">' +
         '<div class="lstm-sidebar-head"><span class="lstm-caps">' + spots.length + ' 个点位</span>' +
         '<span class="lstm-sidebar-actions">' +
+        (state.isSelf ? (state.sharePostPath
+          ? '<a class="lstm-sort" href="' + esc(fullPath(state.sharePostPath)) + '" target="_blank" rel="noopener">已分享</a>'
+          : '<button type="button" class="lstm-sort" data-action="share-post">分享到广场</button>') : '') +
         (state.isSelf ? '<a class="lstm-sort" href="' + esc(fullPath('/travel/manage')) + '" data-nav="/travel/manage">管理</a>' : '') +
         '<button type="button" class="lstm-sort" data-action="sort-spots">' + (state.sortDesc ? '最新' : '最早') + '</button></span></div>' +
         '<div class="lstm-sidebar-list lstm-timeline">' +
@@ -1549,6 +1558,18 @@
           if (act === 'sort-spots') {
             state.sortDesc = !state.sortDesc;
             render();
+            return;
+          }
+          if (act === 'share-post') {
+            el.disabled = true;
+            api(env, 'share_post', { id: trip.id }).then(function (res) {
+              state.sharePostPath = (res && res.path) || '';
+              toast('已分享到广场');
+              render();
+            }).catch(function (err) {
+              el.disabled = false;
+              toast(err.message, 'error');
+            });
             return;
           }
           if (act === 'focus-spot') {
@@ -1602,6 +1623,12 @@
             api(env, 'comment_delete', { id: el.getAttribute('data-id') }).then(function () {
               toast('评论已删除');
               return load();
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'report-comment') {
+            api(env, 'comment_report', { id: el.getAttribute('data-id') }).then(function () {
+              toast('已举报');
             }).catch(function (err) { toast(err.message, 'error'); });
             return;
           }
@@ -1878,6 +1905,12 @@
             api(env, 'comment_delete', { id: el.getAttribute('data-id') }).then(function () {
               toast('评论已删除');
               return load();
+            }).catch(function (err) { toast(err.message, 'error'); });
+            return;
+          }
+          if (act === 'report-comment') {
+            api(env, 'comment_report', { id: el.getAttribute('data-id') }).then(function () {
+              toast('已举报');
             }).catch(function (err) { toast(err.message, 'error'); });
             return;
           }
