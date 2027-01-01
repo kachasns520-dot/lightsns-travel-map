@@ -776,7 +776,7 @@
   function commentsHtml(spot, open, opts) {
     var comments = spot.comments || [];
     var list = comments.map(function (c) {
-      var canDel = opts.isLogin && (opts.myId === c.user_id || opts.myId === opts.ownerId);
+      var canDel = opts.isLogin && (opts.myId === c.user_id || opts.myId === opts.ownerId || !!opts.canModerate);
       var avatar = '<img class="lstm-comment-avatar" src="' + esc(c.avatar_url) + '" alt="">';
       var name = '<strong>' + esc(c.nickname || '用户') + '</strong>';
       if (c.profile_path) {
@@ -1407,6 +1407,7 @@
       isLogin: false,
       myId: 0,
       isSelf: false,
+      canModerate: false,
       siblings: [],
       openComments: {},
       sortDesc: true,
@@ -1420,6 +1421,7 @@
       state.isLogin = !!boot.is_login;
       state.myId = boot.user_id || 0;
       state.isSelf = !!data.is_self;
+      state.canModerate = !!boot.can_moderate_comments;
       if (state.user.user_id) {
         return api(env, 'user_map', { uid: String(state.user.user_id), pw: getPwToken(state.user.user_id) }).then(function (um) {
           state.siblings = um.trips || [];
@@ -1516,6 +1518,7 @@
           isLogin: state.isLogin,
           myId: state.myId,
           ownerId: user.user_id,
+          canModerate: state.canModerate,
           openComments: state.openComments
         }) : '<div class="lstm-sidebar-empty">这个行程还没有点位。</div>') +
         '</div></aside>' +
@@ -1684,7 +1687,7 @@
   }
 
   function renderSpot(env, root, id, launcher) {
-    var state = { spot: {}, trip: {}, user: {}, prev: null, next: null, isLogin: false, myId: 0, isSelf: false, map: null, markers: {} };
+    var state = { spot: {}, trip: {}, user: {}, prev: null, next: null, isLogin: false, myId: 0, isSelf: false, canModerate: false, map: null, markers: {} };
 
     function load() {
       return Promise.all([
@@ -1721,6 +1724,7 @@
       state.isLogin = !!boot.is_login;
       state.myId = boot.user_id || 0;
       state.isSelf = !!data.is_self;
+      state.canModerate = !!boot.can_moderate_comments;
       render();
     }
 
@@ -1781,7 +1785,7 @@
         linksHtml(spot, false) +
         '<div class="lstm-spot-section lstm-spot-comments-section">' +
         '<div class="lstm-spot-section-head"><span class="lstm-spot-section-title">评论 ' + comments.length + '</span></div>' +
-        commentsHtml(spot, true, { isLogin: state.isLogin, myId: state.myId, ownerId: user.user_id, openComments: {} }) +
+        commentsHtml(spot, true, { isLogin: state.isLogin, myId: state.myId, ownerId: user.user_id, canModerate: state.canModerate, openComments: {} }) +
         '</div>' +
         '<div class="lstm-spot-bottom-nav">' +
         (state.prev ? '<a class="lstm-prev-next" href="' + esc(fullPath('/travel/spot/' + state.prev.id)) + '" data-nav="/travel/spot/' + state.prev.id + '"><span class="lstm-field-label">上一个点位</span><span>' + esc(state.prev.name) + '</span></a>' : '<span></span>') +

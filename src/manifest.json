@@ -1,7 +1,7 @@
 {
   "module": {
     "id": "lightsns-pc-page-travel-map",
-    "version": "1.11.7",
+    "version": "1.12.0",
     "display-name": "旅行地图",
     "summary": "像 TravelMap 一样的旅行足迹地图：每人一张自己的地图页，登录后可在地图上添加行程、点位、照片与路线"
   },

@@ -587,6 +587,86 @@ fn user_brief(uid: u64) -> Value {
     json!({ "user_id": uid, "nickname": format!("用户 {}", uid), "avatar_url": "", "profile_path": "", "description": "" })
 }
 
+fn is_comment_moderator(uid: u64) -> bool {
+    if uid == 0 {
+        return false;
+    }
+    host_call(
+        "auth.check",
+        &json!({ "user_id": uid, "permission": "comment.delete" }),
+    )
+    .ok()
+    .and_then(|v| v.get("allowed").and_then(Value::as_bool))
+    .unwrap_or(false)
+}
+
+fn audit_user_text(uid: u64, text: &str) -> Result<String, String> {
+    match host_call("audit.text", &json!({ "text": text, "user_id": uid })) {
+        Ok(res) => {
+            if res.get("allowed").and_then(Value::as_bool) == Some(false) {
+                let msg = as_str_of(&res["message"]);
+                if msg.is_empty() {
+                    Err("内容不符合站点规则".to_string())
+                } else {
+                    Err(msg)
+                }
+            } else {
+                let stored = as_str_of(&res["text"]);
+                if stored.is_empty() {
+                    Ok(text.to_string())
+                } else {
+                    Ok(stored)
+                }
+            }
+        }
+        Err(_) => Ok(text.to_string()),
+    }
+}
+
+fn push_activity(uid: u64, activity_type: &str, text: String, link: String) {
+    if uid == 0 {
+        return;
+    }
+    let has_pw = user_password_hash(uid)
+        .map(|h| !h.is_empty())
+        .unwrap_or(true);
+    if has_pw {
+        return;
+    }
+    let _ = host_call(
+        "activity.add",
+        &json!({
+            "user_id": uid,
+            "activity_type": activity_type,
+            "payload": { "text": text, "link": link }
+        }),
+    );
+}
+
+fn notify_spot_comment(spot_id: u64, spot_name: &str, owner: u64, commenter: u64, body: &str) {
+    if owner == 0 || owner == commenter {
+        return;
+    }
+    let u = user_brief(commenter);
+    let nick = as_str_of(&u["nickname"]);
+    let who = if nick.is_empty() { "有人".to_string() } else { nick };
+    let name = if spot_name.is_empty() { "点位".to_string() } else { spot_name.to_string() };
+    let preview: String = body.chars().take(80).collect();
+    let _ = host_call(
+        "notice.send",
+        &json!({
+            "user_id": owner,
+            "notice_type": "travel_map_comment",
+            "content": format!("{} 评论了你的点位「{}」：{}", who, name, preview),
+            "from_id": commenter,
+            "target_id": spot_id,
+            "target_type": "travel_map_spot",
+            "target_info": format!("点位「{}」", name),
+            "landing_path": format!("/travel/spot/{}", spot_id)
+        }),
+    );
+}
+
 fn load_trips_for_user(uid: u64) -> Result<Value, String> {
     let p = table_prefix()?;
     let trips_raw = query(
@@ -804,7 +884,8 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 "is_login": caller > 0,
                 "user_id": caller,
                 "user": me,
-                "site_name": site_name
+                "site_name": site_name,
+                "can_moderate_comments": is_comment_moderator(caller)
             }))
         }
 
@@ -1015,6 +1096,7 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 }
             }
             if id == 0 {
+                let act_text = format!("在旅行地图发布了新行程「{}」", title);
                 let r = exec(
                     &format!(
                         "INSERT INTO {}travel_trip (user_id, group_id, title, summary, start_date, end_date, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
@@ -1023,6 +1105,7 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                     json!([caller, group_id, title, summary, start_date, end_date, now, now]),
                 )?;
                 let new_id = as_u64(&r["last_insert_id"]);
+                push_activity(caller, "travelmap_trip_created", act_text, format!("/travel/trip/{}", new_id));
                 return Ok(json!({ "id": new_id, "$msg": "行程已保存" }));
             }
             let owner = trip_owner(id)?;
@@ -1114,6 +1197,7 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                     .as_array()
                     .and_then(|a| a.first())
                     .map(|r| as_u64(&r["n"])).unwrap_or(0) as i64;
+                let act_text = format!("在旅行地图添加了新点位「{}」", name);
                 let r = exec(
                     &format!(
                         "INSERT INTO {}travel_spot (trip_id, user_id, name, lat, lng, visited_on, mode, note, country, country_code, sort_order, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1121,8 +1205,10 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                     ),
                     json!([trip_id, caller, name, lat, lng, visited_on, mode, note, country, country_code, sort_order, now]),
                 )?;
+                let new_spot_id = as_u64(&r["last_insert_id"]);
                 exec(&format!("UPDATE {}travel_trip SET updated_at = ? WHERE id = ?", p), json!([now, trip_id]))?;
-                return Ok(json!({ "id": as_u64(&r["last_insert_id"]), "$msg": "点位已添加" }));
+                push_activity(caller, "travelmap_spot_created", act_text, format!("/travel/spot/{}", new_spot_id));
+                return Ok(json!({ "id": new_spot_id, "$msg": "点位已添加" }));
             }
             let owner = spot_owner(id)?;
             if owner != caller {
@@ -1674,13 +1760,18 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 return Err("请填写评论内容".to_string());
             }
             let body: String = body.chars().take(500).collect();
+            let body = audit_user_text(caller, &body)?;
+            let body = body.trim().to_string();
+            if body.is_empty() {
+                return Err("请填写评论内容".to_string());
+            }
             let map_owner = spot_owner(spot_id)?;
             if map_locked(map_owner, caller, &pstr(input, "pw"))? {
                 return Err("该地图已加密，请先输入访问密码".to_string());
             }
             let p = table_prefix()?;
             let srows = query(
-                &format!("SELECT trip_id FROM {}travel_spot WHERE id = ? LIMIT 1", p),
+                &format!("SELECT trip_id, name FROM {}travel_spot WHERE id = ? LIMIT 1", p),
                 json!([spot_id]),
             )?;
             let trip_id = srows
@@ -1688,6 +1779,11 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 .and_then(|a| a.first())
                 .map(|r| as_u64(&r["trip_id"]))
                 .unwrap_or(0);
+            let spot_name = srows
+                .as_array()
+                .and_then(|a| a.first())
+                .map(|r| as_str_of(&r["name"]))
+                .unwrap_or_default();
             let now = now_unix();
             let r = exec(
                 &format!(
@@ -1696,6 +1792,7 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
                 ),
                 json!([trip_id, spot_id, caller, body, now]),
             )?;
+            notify_spot_comment(spot_id, &spot_name, map_owner, caller, &body);
             let u = user_brief(caller);
             Ok(json!({
                 "comment": {
@@ -1728,7 +1825,7 @@ fn dispatch(event: &str, input: &Value) -> Result<Value, String> {
             let comment_user = as_u64(&row["user_id"]);
             let spot_id = as_u64(&row["spot_id"]);
             let spot_owner_uid = spot_owner(spot_id).unwrap_or(0);
-            if caller != comment_user && caller != spot_owner_uid {
+            if caller != comment_user && caller != spot_owner_uid && !is_comment_moderator(caller) {
                 return Err("只能删除自己的评论".to_string());
             }
             exec(&format!("DELETE FROM {}travel_comment WHERE id = ?", p), json!([id]))?;
