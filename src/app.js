@@ -624,12 +624,14 @@
         var proj = map.getProjection ? map.getProjection() : null;
         var isGlobe = proj && proj.type === 'globe';
         var zoom = map.getZoom();
-        if (!isGlobe || zoom > 3.4) { glow.style.display = 'none'; return; }
+        var globeOn = !!(isGlobe && zoom <= 3.4);
+        try { el.classList.toggle('is-globe-view', globeOn); } catch (e) {}
+        if (!globeOn) { glow.style.display = 'none'; return; }
         var center = map.getCenter();
         var cp = map.project(center);
         var lp = map.project([center.lng + 90, 0]);
         var r = Math.sqrt(Math.pow(lp.x - cp.x, 2) + Math.pow(lp.y - cp.y, 2));
-        if (!isFinite(r) || r < 40) { glow.style.display = 'none'; return; }
+        if (!isFinite(r) || r < 40) { try { el.classList.remove('is-globe-view'); } catch (e) {} glow.style.display = 'none'; return; }
         var opacity = zoom <= 2.2 ? 1 : Math.max(0, Math.min(1, (3.4 - zoom) / 1.2));
         var size = r * 2.5;
         glow.style.display = 'block';
