@@ -307,12 +307,48 @@
       '</div>';
   }
 
+  function arrowIconId(color) {
+    return 'lstm-arrow-' + String(color || '#64748b').replace(/[^0-9a-zA-Z]/g, '');
+  }
+
+  function ensureArrowIcon(map, color) {
+    var id = arrowIconId(color);
+    try {
+      if (map.hasImage && map.hasImage(id)) return id;
+    } catch (e) {}
+    try {
+      var size = 48;
+      var canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      var ctx = canvas.getContext('2d');
+      if (!ctx) return id;
+      ctx.clearRect(0, 0, size, size);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+      ctx.fillStyle = color || '#64748b';
+      ctx.beginPath();
+      ctx.moveTo(8, 8);
+      ctx.lineTo(40, 24);
+      ctx.lineTo(8, 40);
+      ctx.lineTo(15, 24);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
+      map.addImage(id, ctx.getImageData(0, 0, size, size), { pixelRatio: 2 });
+    } catch (e) {}
+    return id;
+  }
+
   function drawTrips(map, trips, opts) {
     opts = opts || {};
     var lineFeatures = [];
     var pointFeatures = [];
     var bounds = [];
     var spotIndex = {};
+    var lineSeq = 1;
     (trips || []).forEach(function (trip) {
       var prev = null;
       (trip.spots || []).forEach(function (spot, idx) {
@@ -322,13 +358,15 @@
         if (prev) {
           lineFeatures.push({
             type: 'Feature',
-            properties: { color: mode.color },
+            id: lineSeq++,
+            properties: { color: mode.color, arrow: ensureArrowIcon(map, mode.color) },
             geometry: { type: 'LineString', coordinates: [prev, coord] }
           });
         }
         pointFeatures.push({
           type: 'Feature',
-          properties: { id: spot.id, color: mode.color, num: String(idx + 1) },
+          id: spot.id,
+          properties: { id: spot.id, name: spot.name || '', color: mode.color, num: String(idx + 1) },
           geometry: { type: 'Point', coordinates: coord }
         });
         spotIndex[spot.id] = spot;
@@ -338,11 +376,44 @@
     if (!map.getSource('lstm-lines')) {
       map.addSource('lstm-lines', { type: 'geojson', data: { type: 'FeatureCollection', features: lineFeatures } });
       map.addLayer({
+        id: 'lstm-lines-outline',
+        type: 'line',
+        source: 'lstm-lines',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-width': ['case', ['boolean', ['feature-state', 'hover'], false], 13, 0],
+          'line-opacity': 0.95
+        }
+      });
+      map.addLayer({
         id: 'lstm-lines',
         type: 'line',
         source: 'lstm-lines',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-opacity': 0.9 }
+        paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-opacity': 1 }
+      });
+      map.addLayer({
+        id: 'lstm-lines-hit',
+        type: 'line',
+        source: 'lstm-lines',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': 'rgba(0,0,0,0)', 'line-width': 22, 'line-opacity': 0 }
+      });
+      map.addLayer({
+        id: 'lstm-arrows',
+        type: 'symbol',
+        source: 'lstm-lines',
+        minzoom: 2,
+        filter: ['==', ['geometry-type'], 'LineString'],
+        layout: {
+          'symbol-placement': 'line',
+          'symbol-spacing': 150,
+          'icon-ignore-placement': true,
+          'icon-allow-overlap': true,
+          'icon-image': ['get', 'arrow'],
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 2, 0.34, 5, 0.5, 8, 0.72, 12, 0.9, 20, 1.5]
+        }
       });
     }
     if (!map.getSource('lstm-points')) {
@@ -352,10 +423,31 @@
         type: 'circle',
         source: 'lstm-points',
         paint: {
-          'circle-radius': 7,
-          'circle-color': ['get', 'color'],
-          'circle-stroke-color': '#ffffff',
-          'circle-stroke-width': 2.5
+          'circle-radius': ['case', ['boolean', ['feature-state', 'hover'], false], 8, 5.5],
+          'circle-color': ['case', ['boolean', ['feature-state', 'hover'], false], '#ffffff', ['get', 'color']],
+          'circle-stroke-color': ['case', ['boolean', ['feature-state', 'hover'], false], ['get', 'color'], '#ffffff'],
+          'circle-stroke-width': ['case', ['boolean', ['feature-state', 'hover'], false], 2.5, 1.5]
+        }
+      });
+      map.addLayer({
+        id: 'lstm-labels',
+        type: 'symbol',
+        source: 'lstm-points',
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 13,
+          'text-offset': [0.9, 0],
+          'text-anchor': 'left',
+          'text-allow-overlap': true,
+          'text-ignore-placement': true
+        },
+        paint: {
+          'text-color': '#333333',
+          'text-halo-color': '#ffffff',
+          'text-halo-width': 2,
+          'text-halo-blur': 2,
+          'text-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]
         }
       });
       if (opts.order) {
@@ -2394,6 +2486,42 @@
       try {
         map = createMap(mapEl, env, function () { if (!disposed) renderPage(parseRoute()); });
         map.on('click', onMapClick);
+        map.on('mousemove', 'lstm-lines-hit', function (e) {
+          if (!e.features || !e.features.length) return;
+          var lid = e.features[0].id != null ? e.features[0].id : e.features[0].properties.id;
+          if (map.__lstmLineHover === lid) return;
+          if (map.__lstmLineHover != null) {
+            try { map.setFeatureState({ source: 'lstm-lines', id: map.__lstmLineHover }, { hover: false }); } catch (err) {}
+          }
+          map.__lstmLineHover = lid;
+          try { map.setFeatureState({ source: 'lstm-lines', id: lid }, { hover: true }); } catch (err) {}
+          if (map.getCanvas) map.getCanvas().style.cursor = 'pointer';
+        });
+        map.on('mouseleave', 'lstm-lines-hit', function () {
+          if (map.__lstmLineHover != null) {
+            try { map.setFeatureState({ source: 'lstm-lines', id: map.__lstmLineHover }, { hover: false }); } catch (err) {}
+          }
+          map.__lstmLineHover = null;
+          if (map.getCanvas) map.getCanvas().style.cursor = '';
+        });
+        map.on('mousemove', 'lstm-points', function (e) {
+          if (!e.features || !e.features.length) return;
+          var fid = e.features[0].id != null ? e.features[0].id : Number(e.features[0].properties.id);
+          if (map.__lstmPointHover === fid) return;
+          if (map.__lstmPointHover != null) {
+            try { map.setFeatureState({ source: 'lstm-points', id: map.__lstmPointHover }, { hover: false }); } catch (err) {}
+          }
+          map.__lstmPointHover = fid;
+          try { map.setFeatureState({ source: 'lstm-points', id: fid }, { hover: true }); } catch (err) {}
+          if (map.getCanvas) map.getCanvas().style.cursor = 'pointer';
+        });
+        map.on('mouseleave', 'lstm-points', function () {
+          if (map.__lstmPointHover != null) {
+            try { map.setFeatureState({ source: 'lstm-points', id: map.__lstmPointHover }, { hover: false }); } catch (err) {}
+          }
+          map.__lstmPointHover = null;
+          if (map.getCanvas) map.getCanvas().style.cursor = '';
+        });
         window.__lstmMap = map;
       } catch (e) {
         map = null;
@@ -2466,6 +2594,9 @@
         }
       } catch (e) {}
       map.__lstmSpots = {};
+      map.__lstmLineHover = null;
+      map.__lstmPointHover = null;
+      if (map.getCanvas) { try { map.getCanvas().style.cursor = ''; } catch (e) {} }
       var style = map.getStyle ? map.getStyle() : null;
       if (!style) return;
       (style.layers || []).slice().forEach(function (l) {
