@@ -2610,39 +2610,6 @@
       map.__lstmPopup = popup;
     }
 
-    function openLinePopup(trip, lngLat) {
-      if (!map || !trip || !lngLat) return;
-      closeLinePopup();
-      try {
-        var pop = new maplibregl.Popup({ offset: 12, maxWidth: '260px', closeButton: true })
-          .setLngLat(lngLat)
-          .setHTML(linePopupHtml(trip))
-          .addTo(map);
-        map.__lstmLinePopup = pop;
-      } catch (e) {
-        if (window.console && console.error) console.error('lstm line popup', e);
-      }
-    }
-
-    function linePopupHtml(trip) {
-      var stats = tripStats(trip);
-      var spots = trip.spots || [];
-      return '<div class="lstm-line-pop">' +
-        '<strong>' + esc(trip.title || '行程') + '</strong>' +
-        '<div class="lstm-line-pop-meta">' + esc(dateRangeText(trip)) +
-        (stats.days > 0 ? ' · ' + stats.days + ' 天' : '') +
-        ' · ' + spots.length + ' 个点位' +
-        (stats.km > 0 ? ' · ' + fmtKm(stats.km) : '') + '</div>' +
-        '<a class="lstm-pop-link" href="' + esc(fullPath('/travel/trip/' + trip.id)) + '" data-nav="/travel/trip/' + trip.id + '">查看行程 →</a></div>';
-    }
-
-    function closeLinePopup() {
-      if (map && map.__lstmLinePopup) {
-        try { map.__lstmLinePopup.remove(); } catch (e) {}
-        map.__lstmLinePopup = null;
-      }
-    }
-
     function clearFeedFocus() {
       if (feedFocusEl) {
         try { feedFocusEl.classList.remove('is-feed-focus'); } catch (e) {}
@@ -2747,18 +2714,11 @@
           try { lineFeats = map.queryRenderedFeatures(e.point, { layers: ['lstm-lines-hit'] }); } catch (err) { lineFeats = []; }
           if (lineFeats && lineFeats.length) {
             var lprops = lineFeats[0].properties || {};
-            var tripList = map.__lstmTrips || [];
-            var lineTrip = null;
-            for (var ti = 0; ti < tripList.length; ti++) {
-              if (Number(tripList[ti].id) === Number(lprops.trip_id)) { lineTrip = tripList[ti]; break; }
-            }
             selectSingleLine(lineFeats[0].id != null ? lineFeats[0].id : lprops.id);
             focusFeedNode(lprops.trip_id, lprops.to);
-            if (lineTrip) openLinePopup(lineTrip, e.lngLat);
             return;
           }
           clearLineSelection();
-          closeLinePopup();
         }
       }
       if (handler.mapClick) handler.mapClick(e);
@@ -2775,7 +2735,6 @@
       map.__lstmSpots = {};
       map.__lstmLines = [];
       map.__lstmTrips = [];
-      closeLinePopup();
       map.__lstmLineHover = null;
       map.__lstmPointHover = null;
       if (map.getCanvas) { try { map.getCanvas().style.cursor = ''; } catch (e) {} }
