@@ -520,6 +520,141 @@
     };
   }
 
+  var BATHY_LEVELS = [
+    [200, '#96cef2'], [1000, '#82c3ed'], [2000, '#6eb8e8'], [3000, '#5aace2'], [4000, '#48a0db'],
+    [5000, '#3894d3'], [6000, '#2d87c8'], [7000, '#247abd'], [8000, '#1d6db1'], [9000, '#1861a5'], [10000, '#145699']
+  ];
+
+  function graticuleData() {
+    var lats = [[0, '赤道'], [23.4364, '北回归线'], [-23.4364, '南回归线'], [66.5636, '北极圈'], [-66.5636, '南极圈']];
+    return {
+      type: 'FeatureCollection',
+      features: lats.map(function (it) {
+        return {
+          type: 'Feature',
+          properties: { name: it[1] },
+          geometry: { type: 'LineString', coordinates: [[-180, it[0]], [180, it[0]]] }
+        };
+      })
+    };
+  }
+
+  function addMapExtras(map, env) {
+    try {
+      if (!map || !map.getLayer || !map.getLayer('water')) return;
+      var style = map.getStyle();
+      if (!map.getSource('lstm-landcover')) {
+        map.addSource('lstm-landcover', { type: 'image', url: env.asset + 'vendor/landcover.jpg', coordinates: [[-180, 85.0511], [180, 85.0511], [180, -85.0511], [-180, -85.0511]] });
+      }
+      if (!map.getLayer('lstm-landcover')) {
+        var lcBefore = map.getLayer('park') ? 'park' : (map.getLayer('water') ? 'water' : null);
+        var lcLayer = {
+          id: 'lstm-landcover',
+          type: 'raster',
+          source: 'lstm-landcover',
+          paint: {
+            'raster-opacity': ['interpolate', ['linear'], ['zoom'], 0, 1, 4.8, 1, 6.8, 0],
+            'raster-fade-duration': 0,
+            'raster-resampling': 'linear'
+          }
+        };
+        try {
+          if (lcBefore) map.addLayer(lcLayer, lcBefore);
+          else map.addLayer(lcLayer);
+        } catch (e) {}
+      }
+      if (!map.getSource('lstm-bathymetry')) {
+        map.addSource('lstm-bathymetry', { type: 'geojson', data: env.asset + 'vendor/bathymetry.json' });
+      }
+      var afterWater = false;
+      var beforeWaterNext = null;
+      var layers = style.layers || [];
+      for (var i = 0; i < layers.length; i++) {
+        if (afterWater) { beforeWaterNext = layers[i].id; break; }
+        if (layers[i].id === 'water') afterWater = true;
+      }
+      BATHY_LEVELS.forEach(function (b) {
+        var id = 'lstm-bathy-' + b[0];
+        if (map.getLayer(id)) return;
+        var layer = {
+          id: id,
+          type: 'fill',
+          source: 'lstm-bathymetry',
+          filter: ['==', ['get', 'depth'], b[0]],
+          paint: { 'fill-color': b[1], 'fill-opacity': 0.05 }
+        };
+        try {
+          if (beforeWaterNext) map.addLayer(layer, beforeWaterNext);
+          else map.addLayer(layer);
+        } catch (e) {}
+      });
+      if (!map.getSource('lstm-graticules')) {
+        map.addSource('lstm-graticules', { type: 'geojson', data: graticuleData() });
+      }
+      var beforeGrat = map.getLayer('boundary_2') ? 'boundary_2' : null;
+      if (!map.getLayer('lstm-graticules-line')) {
+        var gl = { id: 'lstm-graticules-line', type: 'line', source: 'lstm-graticules', paint: { 'line-color': '#a5ccee', 'line-dasharray': [4, 4] } };
+        try { if (beforeGrat) map.addLayer(gl, beforeGrat); else map.addLayer(gl); } catch (e) {}
+      }
+      if (!map.getLayer('lstm-graticules-label')) {
+        var glb = {
+          id: 'lstm-graticules-label',
+          type: 'symbol',
+          source: 'lstm-graticules',
+          layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 10 },
+          paint: { 'text-color': '#5f8bad', 'text-halo-color': 'rgba(255,255,255,0.9)', 'text-halo-width': 1 }
+        };
+        try { if (beforeGrat) map.addLayer(glb, beforeGrat); else map.addLayer(glb); } catch (e) {}
+      }
+    } catch (e) {}
+  }
+
+  function setupGlobeGlow(map, el) {
+    if (!map || !el) return;
+    var glow = el.querySelector('.lstm-globe-glow');
+    if (!glow) {
+      glow = document.createElement('div');
+      glow.className = 'lstm-globe-glow';
+      el.insertBefore(glow, el.firstChild);
+    }
+    var pending = false;
+    function update() {
+      pending = false;
+      try {
+        var proj = map.getProjection ? map.getProjection() : null;
+        var isGlobe = proj && proj.type === 'globe';
+        var zoom = map.getZoom();
+        if (!isGlobe || zoom > 3.4) { glow.style.display = 'none'; return; }
+        var center = map.getCenter();
+        var cp = map.project(center);
+        var lp = map.project([center.lng + 90, 0]);
+        var r = Math.sqrt(Math.pow(lp.x - cp.x, 2) + Math.pow(lp.y - cp.y, 2));
+        if (!isFinite(r) || r < 40) { glow.style.display = 'none'; return; }
+        var opacity = zoom <= 2.2 ? 1 : Math.max(0, Math.min(1, (3.4 - zoom) / 1.2));
+        var size = r * 2.5;
+        glow.style.display = 'block';
+        glow.style.width = Math.round(size) + 'px';
+        glow.style.height = Math.round(size) + 'px';
+        glow.style.left = Math.round(cp.x - size / 2) + 'px';
+        glow.style.top = Math.round(cp.y - size / 2) + 'px';
+        glow.style.opacity = String(Math.round(opacity * 100) / 100);
+      } catch (e) {}
+    }
+    function schedule() {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(update);
+    }
+    map.on('move', schedule);
+    map.on('zoom', schedule);
+    map.on('resize', schedule);
+    map.on('rotate', schedule);
+    map.on('pitch', schedule);
+    map.on('style.load', schedule);
+    map.__lstmGlowUpdate = schedule;
+    schedule();
+  }
+
   function createMap(el, env, onFallback) {
     var map = new maplibregl.Map({
       container: el,
@@ -541,8 +676,21 @@
     }
     map.on('style.load', function () {
       try { map.setProjection({ type: 'globe' }); } catch (e) {}
+      try { addMapExtras(map, env); } catch (e) {}
       try { map.resize(); } catch (e) {}
+      if (map.__lstmGlowUpdate) { try { map.__lstmGlowUpdate(); } catch (e) {} }
     });
+    var extrasTimer = setInterval(function () {
+      try {
+        if (map.getLayer && map.getLayer('water') && !map.getLayer('lstm-bathy-200')) {
+          addMapExtras(map, env);
+        }
+        if (map.getLayer && map.getLayer('lstm-bathy-200')) {
+          clearInterval(extrasTimer);
+        }
+      } catch (e) {}
+    }, 300);
+    setTimeout(function () { try { clearInterval(extrasTimer); } catch (e) {} }, 20000);
     var tilesOk = false;
     map.on('sourcedata', function (e) {
       if (e && e.sourceId === 'openmaptiles' && e.tile) tilesOk = true;
@@ -551,13 +699,13 @@
       if (switched) return;
       if (e && e.sourceId === 'openmaptiles') {
         srcErrors++;
-        if (!tilesOk || srcErrors >= 3) switchFallback();
+        if (!tilesOk && srcErrors >= 3) switchFallback();
       }
     });
     setTimeout(function () {
       if (switched) return;
       if (!tilesOk) switchFallback();
-    }, 8000);
+    }, 20000);
     if (window.ResizeObserver) {
       try {
         var ro = new ResizeObserver(function () { try { map.resize(); } catch (e) {} });
@@ -2533,6 +2681,7 @@
       }
       try {
         map = createMap(mapEl, env, function () { if (!disposed) renderPage(parseRoute()); });
+        setupGlobeGlow(map, mapEl);
         map.on('click', onMapClick);
         map.on('mousemove', 'lstm-lines-hit', function (e) {
           if (!e.features || !e.features.length) return;
@@ -2764,13 +2913,13 @@
       var style = map.getStyle ? map.getStyle() : null;
       if (!style) return;
       (style.layers || []).slice().forEach(function (l) {
-        if (l.id && l.id.indexOf('lstm-') === 0) {
+        if (l.id && l.id.indexOf('lstm-') === 0 && l.id !== 'lstm-landcover' && l.id.indexOf('lstm-bathy-') !== 0 && l.id.indexOf('lstm-graticules') !== 0) {
           try { map.removeLayer(l.id); } catch (e) {}
         }
       });
       var sources = style.sources || {};
       Object.keys(sources).forEach(function (sid) {
-        if (sid.indexOf('lstm-') === 0) {
+        if (sid.indexOf('lstm-') === 0 && sid !== 'lstm-bathymetry' && sid !== 'lstm-graticules' && sid !== 'lstm-landcover') {
           try { map.removeSource(sid); } catch (e) {}
         }
       });
