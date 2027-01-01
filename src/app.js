@@ -1379,6 +1379,12 @@
           launcher.clearMap();
           var bounds = drawTrips(map, [trip], {});
           if (bounds.length) fitBoundsWithChrome(env, map, bounds, 'trip', 8);
+          if (window.__lstmPendingLineFocus && Number(window.__lstmPendingLineFocus.tripId) === Number(trip.id)) {
+            var pf = window.__lstmPendingLineFocus;
+            window.__lstmPendingLineFocus = null;
+            if (launcher.selectSpotLines) launcher.selectSpotLines(pf.spotId);
+            if (launcher.focusFeedNode) launcher.focusFeedNode(trip.id, pf.spotId);
+          }
         });
       }
 
@@ -2714,6 +2720,23 @@
           try { lineFeats = map.queryRenderedFeatures(e.point, { layers: ['lstm-lines-hit'] }); } catch (err) { lineFeats = []; }
           if (lineFeats && lineFeats.length) {
             var lprops = lineFeats[0].properties || {};
+            var toId = Number(lprops.to);
+            var lineTripId = Number(lprops.trip_id);
+            if (currentRouteName === 'trip' || currentRouteName === 'spot') {
+              var curM = location.pathname.match(/\/travel\/spot\/(\d+)/);
+              var curSpotId = curM ? Number(curM[1]) : 0;
+              if (toId && toId !== curSpotId) {
+                navigate(env, '/travel/spot/' + toId);
+              } else {
+                selectSingleLine(lineFeats[0].id != null ? lineFeats[0].id : lprops.id);
+              }
+              return;
+            }
+            if (lineTripId) {
+              window.__lstmPendingLineFocus = { tripId: lineTripId, spotId: toId };
+              navigate(env, '/travel/trip/' + lineTripId);
+              return;
+            }
             selectSingleLine(lineFeats[0].id != null ? lineFeats[0].id : lprops.id);
             focusFeedNode(lprops.trip_id, lprops.to);
             return;
@@ -2790,6 +2813,7 @@
       selectSpotLines: selectSpotLines,
       selectSingleLine: selectSingleLine,
       clearLineSelection: clearLineSelection,
+      focusFeedNode: focusFeedNode,
       setTitle: function (t) { if (t) document.title = t; },
       siteName: function () { return siteName; }
     };
