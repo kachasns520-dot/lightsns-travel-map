@@ -1795,23 +1795,34 @@
       var map = launcher.getMap();
       if (map) {
         state.map = map;
+        var directLoad = launcher.getRenderSeq ? launcher.getRenderSeq() === 1 : false;
+        var viewOpts = { center: [Number(spot.lng), Number(spot.lat)], zoom: 12 };
+        if (isNarrow()) {
+          viewOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
+        } else {
+          var pw = 760;
+          try {
+            var spPanel = root.querySelector('.lstm-spot-panel');
+            if (spPanel) pw = spPanel.getBoundingClientRect().width || pw;
+          } catch (e) {}
+          viewOpts.padding = { top: 84, bottom: 84, left: 48, right: Math.min(pw + 16, Math.max(120, (window.innerWidth || 1440) - 180)) };
+        }
+        if (directLoad) {
+          try { map.jumpTo(viewOpts); } catch (e) {}
+        }
         launcher.whenMap(function () {
           launcher.clearMap();
           drawTrips(map, [trip], {});
           if (launcher.selectSpotLines) launcher.selectSpotLines(spot.id);
+          if (launcher.setActiveSpotLabel) launcher.setActiveSpotLabel(spot);
           try {
-            var flyOpts = { center: [Number(spot.lng), Number(spot.lat)], zoom: 12, duration: 1400, essential: true };
-            if (isNarrow()) {
-              flyOpts.padding = { top: 88, bottom: Math.round((window.innerHeight || 800) * 0.4), left: 20, right: 20 };
+            if (directLoad) {
+              map.jumpTo(viewOpts);
             } else {
-              var pw = 760;
-              try {
-                var spPanel = root.querySelector('.lstm-spot-panel');
-                if (spPanel) pw = spPanel.getBoundingClientRect().width || pw;
-              } catch (e) {}
-              flyOpts.padding = { top: 84, bottom: 84, left: 48, right: Math.min(pw + 16, Math.max(120, (window.innerWidth || 1440) - 180)) };
+              viewOpts.duration = 1400;
+              viewOpts.essential = true;
+              map.flyTo(viewOpts);
             }
-            map.flyTo(flyOpts);
           } catch (e) {}
         });
       }
@@ -2915,6 +2926,30 @@
       if (handler.mapClick) handler.mapClick(e);
     }
 
+    function clearActiveSpotLabel() {
+      if (!map) return;
+      try {
+        if (map.__lstmActiveMarker) {
+          map.__lstmActiveMarker.remove();
+          map.__lstmActiveMarker = null;
+        }
+      } catch (e) { map.__lstmActiveMarker = null; }
+    }
+
+    function setActiveSpotLabel(spot) {
+      if (!map || !spot || !maplibregl.Marker) return;
+      clearActiveSpotLabel();
+      try {
+        var el = document.createElement('div');
+        el.className = 'lstm-active-spot-label';
+        el.textContent = spot.name || '';
+        var marker = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -12] })
+          .setLngLat([Number(spot.lng), Number(spot.lat)])
+          .addTo(map);
+        map.__lstmActiveMarker = marker;
+      } catch (e) {}
+    }
+
     function clearMap() {
       if (!map) return;
       try {
@@ -2923,6 +2958,7 @@
           map.__lstmPopup = null;
         }
       } catch (e) {}
+      clearActiveSpotLabel();
       map.__lstmSpots = {};
       map.__lstmLines = [];
       map.__lstmTrips = [];
@@ -2975,6 +3011,8 @@
       whenMap: whenMap,
       clearMap: clearMap,
       openSpotPopup: openSpotPopup,
+      setActiveSpotLabel: setActiveSpotLabel,
+      getRenderSeq: function () { return renderSeq; },
       overlays: overlaysEl,
       doc: docEl,
       selectTripLines: selectTripLines,
@@ -3182,7 +3220,8 @@
         overlaysEl.innerHTML = '';
       } else {
         clearMap();
-        if (ensureMap()) {
+        var deferMap = !map && renderSeq === 1 && routeInfo.name === 'spot';
+        if (!deferMap && ensureMap()) {
           try { map.resize(); } catch (e) {}
         }
       }
