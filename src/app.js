@@ -1829,6 +1829,16 @@
         }
       }
 
+      function focusTripForm() {
+        var input = root.querySelector('[name="trip_title"]');
+        if (!input) return;
+        var sec = input.closest('.lstm-panel-section');
+        if (sec && sec.scrollIntoView) {
+          try { sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+        }
+        setTimeout(function () { try { input.focus(); } catch (e) {} }, 260);
+      }
+
       function fillSpotForm(trip) {
         var spot = null;
         (trip.spots || []).forEach(function (s) {
@@ -1954,6 +1964,7 @@
             state.tripDraft = null;
             state.geoResults = [];
             render();
+            focusTripForm();
             return;
           }
           if (act === 'select-trip') {
@@ -2132,12 +2143,20 @@
         mapClick: function (e) {
           var lat = e.lngLat.lat;
           var lng = e.lngLat.lng;
+          state.editingSpotId = 0;
           state.pending = { lat: lat, lng: lng };
           state.pendingCountry = { country: '', country_code: '' };
+          var titleEl = root.querySelector('[data-spot-form-title]');
+          if (titleEl) titleEl.textContent = '添加点位';
+          var pf = function (n) { return root.querySelector('[name="' + n + '"]'); };
+          if (pf('spot_name')) pf('spot_name').value = '';
+          if (pf('spot_date')) pf('spot_date').value = '';
+          if (pf('spot_note')) pf('spot_note').value = '';
+          if (pf('spot_mode')) pf('spot_mode').value = 'cycling';
           setPendingMarker();
           updateCoordText();
           var nameInput = root.querySelector('[name="spot_name"]');
-          if (nameInput && !nameInput.value.trim() && !state.editingSpotId) {
+          if (nameInput && !nameInput.value.trim()) {
             nameInput.placeholder = '正在识别地名…';
             api(env, 'reverse_geocode', { lat: String(lat), lng: String(lng) }).then(function (res) {
               if (state.disposed) return;

@@ -1628,3 +1628,13 @@ body.lstm-immersive .lightsns-external-video-root { display: none !important; }
 .lstm-map-search .lstm-geo-results:empty { display: none; }
 .lstm-root.lstm--mobile.lstm--mng .lstm-map-search { top: 10px; width: calc(100% - 20px); }
 .lstm-root.lstm--mobile.lstm--mng .lstm-map-search .lstm-geo-results { max-height: 150px; }
+
+.lstm-root.lstm--mobile.lstm--mng.lstm-full {
+  position: relative;
+  inset: auto;
+  height: 100dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  background: #f7f9fc;
+}
