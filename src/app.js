@@ -287,7 +287,7 @@
         return '<img class="lstm-group-stack" src="' + esc(u) + '" alt="" style="z-index:' + (i + 1) + '" loading="lazy">';
       }).join('') + '</span>';
     }
-    return '<a class="lstm-trip-item lstm-group-item" href="' + esc(fullPath('/travel/group/' + group.id)) + '" data-nav="/travel/group/' + group.id + '" data-group-id="' + group.id + '">' +
+    return '<a class="lstm-trip-item lstm-group-item" href="' + esc(fullPath('/travel/group/' + group.id)) + '" data-nav="/travel/group/' + group.id + '" data-group-id="' + group.id + '" data-trip-ids="' + esc(trips.map(function (t) { return t.id; }).join(',')) + '">' +
       thumbs +
       '<span class="lstm-trip-body">' +
       '<span class="lstm-trip-name">' + esc(group.name) + '</span>' +
@@ -385,6 +385,18 @@
         paint: { 'line-color': '#ffffff', 'line-width': 6, 'line-opacity': 0.85 }
       });
       map.addLayer({
+        id: 'lstm-lines-outline-shadow',
+        type: 'line',
+        source: 'lstm-lines',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': '#0d1b2a',
+          'line-width': ['case', ['any', ['boolean', ['feature-state', 'hover'], false], ['boolean', ['feature-state', 'selected'], false]], 22, 0],
+          'line-blur': 3,
+          'line-opacity': 0.55
+        }
+      });
+      map.addLayer({
         id: 'lstm-lines-outline',
         type: 'line',
         source: 'lstm-lines',
@@ -392,7 +404,7 @@
         paint: {
           'line-color': '#ffffff',
           'line-width': ['case', ['any', ['boolean', ['feature-state', 'hover'], false], ['boolean', ['feature-state', 'selected'], false]], 16, 0],
-          'line-opacity': 0.95
+          'line-opacity': 1
         }
       });
       map.addLayer({
@@ -2302,12 +2314,28 @@
     var handler = { click: null, change: null, input: null, keydown: null };
     var currentRouteName = '';
     var hoverTarget = null;
+    var feedFocusEl = null;
     var lightboxEl = null;
     var lightboxItems = [];
     var lightboxIndex = 0;
     var siteName = 'LightSNS';
 
+    function patchSiteRouter() {
+      try {
+        if (window.LS && LS.router && typeof LS.router._onPopState === 'function' && !LS.router.__lstmPatched) {
+          var orig = LS.router._onPopState;
+          LS.router._onPopState = function (e) {
+            var p = location.pathname || '';
+            if (/^\/travel(\/|$)/.test(p)) return;
+            return orig.apply(this, arguments);
+          };
+          LS.router.__lstmPatched = true;
+        }
+      } catch (e) {}
+    }
+
     root.classList.add('lstm-root');
+    patchSiteRouter();
     var narrowNow = function () { return env.mobile || isNarrow(); };
     if (narrowNow()) root.classList.add('lstm--mobile');
     if (!env.mobile) loadCss(env.asset + 'module.css');
@@ -2613,7 +2641,41 @@
       }
     }
 
+    function clearFeedFocus() {
+      if (feedFocusEl) {
+        try { feedFocusEl.classList.remove('is-feed-focus'); } catch (e) {}
+        feedFocusEl = null;
+      }
+    }
+
+    function focusFeedNode(tripId, spotId) {
+      clearFeedFocus();
+      var el = null;
+      if (spotId) el = root.querySelector('.lstm-spot-item[data-spot-card="' + Number(spotId) + '"]');
+      if (!el && tripId) el = root.querySelector('.lstm-trip-item[data-trip-id="' + Number(tripId) + '"]');
+      if (!el && tripId) {
+        var groups = root.querySelectorAll('.lstm-trip-item[data-trip-ids]');
+        for (var i = 0; i < groups.length; i++) {
+          var ids = String(groups[i].getAttribute('data-trip-ids') || '').split(',');
+          if (ids.indexOf(String(Number(tripId))) >= 0) { el = groups[i]; break; }
+        }
+      }
+      if (!el) return;
+      feedFocusEl = el;
+      el.classList.add('is-feed-focus');
+      var sc = el.closest ? el.closest('.lstm-sidebar-list') : null;
+      if (sc) {
+        var tr = el.getBoundingClientRect();
+        var sr = sc.getBoundingClientRect();
+        var target = sc.scrollTop + (tr.top - sr.top) - (sc.clientHeight / 2) + (tr.height / 2);
+        try { sc.scrollTo({ top: Math.max(0, target), behavior: 'smooth' }); } catch (e) { sc.scrollTop = Math.max(0, target); }
+      } else if (el.scrollIntoView) {
+        try { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+      }
+    }
+
     function clearLineSelection() {
+      clearFeedFocus();
       if (!map || !map.__lstmLines) return;
       map.__lstmLines.forEach(function (f) {
         try { map.setFeatureState({ source: 'lstm-lines', id: f.id }, { selected: false }); } catch (e) {}
@@ -2654,11 +2716,13 @@
         try { feats = map.queryRenderedFeatures(e.point, { layers: ['lstm-points'] }); } catch (err) { feats = []; }
         if (feats && feats.length) {
           var fid = feats[0].properties.id;
+          var pprops = feats[0].properties || {};
           var spot = map.__lstmSpots && map.__lstmSpots[fid];
           if (spot) {
             if (handler.spotClick) handler.spotClick(spot);
             else {
               selectSpotLines(spot.id);
+              focusFeedNode(pprops.trip_id, spot.id);
               openSpotPopup(spot);
             }
             return;
@@ -2675,6 +2739,7 @@
               if (Number(tripList[ti].id) === Number(lprops.trip_id)) { lineTrip = tripList[ti]; break; }
             }
             selectTripLines(lprops.trip_id);
+            focusFeedNode(lprops.trip_id, lprops.to);
             if (lineTrip) openLinePopup(lineTrip, e.lngLat);
             return;
           }
@@ -2716,16 +2781,21 @@
     }
 
     function go(path) {
-      if (env.mobile && window.LS && LS.router && typeof LS.router.push === 'function') {
-        LS.router.push(path);
-        return;
-      }
       if (!/^\/travel(\/|$)/.test(path)) {
         location.href = fullPath(path);
         return;
       }
       if (window.history && window.history.pushState) {
-        window.history.pushState({ lstm: true }, '', fullPath(path));
+        var st = { lstm: true };
+        try {
+          if (window.History && History.prototype && History.prototype.pushState) {
+            History.prototype.pushState.call(window.history, st, '', fullPath(path));
+          } else {
+            window.history.pushState(st, '', fullPath(path));
+          }
+        } catch (e) {
+          window.history.pushState(st, '', fullPath(path));
+        }
         renderPage(parseRoute());
       } else {
         location.href = fullPath(path);
@@ -2894,7 +2964,6 @@
 
     function onPopState(event) {
       if (disposed) return;
-      if (env.mobile) return;
       if (/\/travel(\/|$)/.test(location.pathname)) {
         renderPage(parseRoute());
       } else {
