@@ -2619,7 +2619,9 @@
           .setHTML(linePopupHtml(trip))
           .addTo(map);
         map.__lstmLinePopup = pop;
-      } catch (e) {}
+      } catch (e) {
+        if (window.console && console.error) console.error('lstm line popup', e);
+      }
     }
 
     function linePopupHtml(trip) {
@@ -2682,6 +2684,18 @@
       });
     }
 
+    function selectSingleLine(lineId) {
+      clearLineSelection();
+      if (!map || !map.__lstmLines) return;
+      var id = Number(lineId);
+      var found = false;
+      map.__lstmLines.forEach(function (f) {
+        if (Number(f.id) === id) found = true;
+      });
+      if (!found) return;
+      try { map.setFeatureState({ source: 'lstm-lines', id: id }, { selected: true }); } catch (e) {}
+    }
+
     function selectTripLines(tripId) {
       clearLineSelection();
       if (!map || !map.__lstmLines) return;
@@ -2738,7 +2752,7 @@
             for (var ti = 0; ti < tripList.length; ti++) {
               if (Number(tripList[ti].id) === Number(lprops.trip_id)) { lineTrip = tripList[ti]; break; }
             }
-            selectTripLines(lprops.trip_id);
+            selectSingleLine(lineFeats[0].id != null ? lineFeats[0].id : lprops.id);
             focusFeedNode(lprops.trip_id, lprops.to);
             if (lineTrip) openLinePopup(lineTrip, e.lngLat);
             return;
@@ -2815,6 +2829,7 @@
       doc: docEl,
       selectTripLines: selectTripLines,
       selectSpotLines: selectSpotLines,
+      selectSingleLine: selectSingleLine,
       clearLineSelection: clearLineSelection,
       setTitle: function (t) { if (t) document.title = t; },
       siteName: function () { return siteName; }
